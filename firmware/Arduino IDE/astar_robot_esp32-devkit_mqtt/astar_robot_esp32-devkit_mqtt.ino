@@ -884,6 +884,22 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     } else {
       publishAck(cmdId, cmd, false, "NVS_ERROR", "Failed to open ESP32 NVS namespace");
     }
+  } else if (strcmp(cmd, "PLAN_ONBOARD") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP || gState == NAV_MANUAL) {
+      publishAck(cmdId, cmd, false, "ROBOT_MOVING", "Stop robot before running onboard A*");
+      return;
+    }
+    char goalStr[8] = "g1";
+    extractJsonStr(msg, "goal", goalStr, sizeof(goalStr));
+    bool isGoal2 = (strcmp(goalStr, "g2") == 0 || strcmp(goalStr, "G2") == 0);
+    char summary[200];
+    if (runOnboardAstarMqtt(isGoal2, summary, sizeof(summary))) {
+      Serial.print(F("[ONBOARD A*] ")); Serial.println(summary);
+      publishEvent("ONBOARD_PLAN", summary);
+      publishAck(cmdId, cmd, true, "ONBOARD_PLAN_OK", summary);
+    } else {
+      publishAck(cmdId, cmd, false, "NO_PATH", "Onboard 3D A* failed to find path or out of heap");
+    }
   } else if (strcmp(cmd, "QUEUE_POSE_CORRECTION") == 0) {
     if (gState != NAV_TURNING) {
       publishAck(cmdId, cmd, false, "NOT_TURNING", "Pose correction is accepted only during a navigation pivot");
@@ -1186,6 +1202,188 @@ bool savePresetToNvs() {
   gPrefs.putShort("tmin", gTurnMinPwm);
   gPrefs.putShort("tmax", gTurnMaxPwm);
   gPrefs.end();
+  return true;
+}
+
+bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
+  const uint8_t CELL_CM = 2;
+  const uint8_t GRID_N = 61;
+  const uint16_t CELLS = GRID_N * GRID_N;
+  const uint16_t STATES = CELLS * 4;
+  const uint16_t HEAP_CAP = 8192;
+  const int8_t DX[4] = { 1, 0, -1, 0 };
+  const int8_t DY[4] = { 0, 1, 0, -1 };
+  struct OnbWall { float x1, y1, x2, y2; };
+  const OnbWall walls[4] = {
+    {  0.0f, 90.0f,  32.0f, 90.0f },
+    { 30.0f, 67.0f,  92.0f, 67.0f },
+    { 30.0f, 35.0f,  30.0f, 67.0f },
+    { 90.0f, 32.0f, 122.0f, 32.0f }
+  };
+  struct OnbHeap { float f; uint16_t k; };
+
+  uint32_t t0 = millis();
+  uint8_t* wall = (uint8_t*)calloc(CELLS, 1);
+  uint8_t* blocked = (uint8_t*)calloc(CELLS, 1);
+  float* gScore = (float*)malloc(sizeof(float) * STATES);
+  int16_t* parent = (int16_t*)malloc(sizeof(int16_t) * STATES);
+  uint8_t* closed = (uint8_t*)calloc(STATES, 1);
+  OnbHeap* heap = (OnbHeap*)malloc(sizeof(OnbHeap) * HEAP_CAP);
+  if (!wall || !blocked || !gScore || !parent || !closed || !heap) {
+    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+    return false;
+  }
+
+  for (uint8_t s = 0; s < 4; s++) {
+    for (int j = 0; j < GRID_N; j++) {
+      float Y = ((float)j + 0.5f) * 2.0f;
+      if (Y < walls[s].y1 - 1.0f || Y >= walls[s].y2 + 1.0f) continue;
+      for (int i = 0; i < GRID_N; i++) {
+        float X = ((float)i + 0.5f) * 2.0f;
+        if (X >= walls[s].x1 - 1.0f && X < walls[s].x2 + 1.0f) wall[j * GRID_N + i] = 1;
+      }
+    }
+  }
+  const float safetyR = hypotf(16.5f, 15.5f) * 0.5f + 1.0f;
+  const float R = safetyR / (float)CELL_CM;
+  const int K = (int)ceilf(R) + 1;
+  const float lim = R + 0.5f;
+  for (int j = 0; j < GRID_N; j++) {
+    float Y = ((float)j + 0.5f) * 2.0f;
+    for (int i = 0; i < GRID_N; i++) {
+      float X = ((float)i + 0.5f) * 2.0f;
+      if (fminf(fminf(X, Y), fminf(122.0f - X, 122.0f - Y)) < safetyR) blocked[j * GRID_N + i] = 1;
+      if (wall[j * GRID_N + i]) {
+        for (int b = -K; b <= K; b++) {
+          int v = j + b; if (v < 0 || v >= GRID_N) continue;
+          for (int a = -K; a <= K; a++) {
+            int u = i + a; if (u < 0 || u >= GRID_N) continue;
+            if (hypotf((float)a, (float)b) <= lim) blocked[v * GRID_N + u] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  int sx = 54, sy = 7; // Start (108, 15) -> cell (54, 7)
+  int gx = isGoal2 ? 53 : 8;
+  int gy = 53;         // Goal 1 (16, 106) / Goal 2 (106, 106)
+  if (blocked[sy * GRID_N + sx] || blocked[gy * GRID_N + gx]) {
+    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+    return false;
+  }
+
+  for (uint16_t i = 0; i < STATES; i++) { gScore[i] = 1e9f; parent[i] = -1; }
+  uint16_t hLen = 0;
+  auto pushH = [&](float f, uint16_t k) {
+    if (hLen >= HEAP_CAP) return;
+    uint16_t i = hLen++;
+    heap[i] = { f, k };
+    while (i > 0) {
+      uint16_t p = (i - 1) >> 1;
+      if (heap[p].f <= heap[i].f) break;
+      OnbHeap t = heap[p]; heap[p] = heap[i]; heap[i] = t; i = p;
+    }
+  };
+  auto popH = [&]() -> OnbHeap {
+    OnbHeap top = heap[0];
+    OnbHeap last = heap[--hLen];
+    if (hLen > 0) {
+      heap[0] = last;
+      uint16_t i = 0;
+      for (;;) {
+        uint16_t m = i, a = (uint16_t)(2 * i + 1), b = (uint16_t)(a + 1);
+        if (a < hLen && heap[a].f < heap[m].f) m = a;
+        if (b < hLen && heap[b].f < heap[m].f) m = b;
+        if (m == i) break;
+        OnbHeap t = heap[m]; heap[m] = heap[i]; heap[i] = t; i = m;
+      }
+    }
+    return top;
+  };
+
+  uint16_t k0 = (uint16_t)((sy * GRID_N + sx) * 4 + 2); // Heading 2 = Barat (180 deg)
+  gScore[k0] = 0.0f;
+  pushH((float)(abs(sx - gx) + abs(sy - gy)), k0);
+
+  int32_t endSt = -1;
+  uint16_t expanded = 0;
+  while (hLen > 0) {
+    OnbHeap cur = popH();
+    uint16_t k = cur.k;
+    if (closed[k]) continue;
+    closed[k] = 1;
+    expanded++;
+    uint8_t d = (uint8_t)(k & 3);
+    uint16_t c = (uint16_t)(k >> 2);
+    int x = (int)(c % GRID_N), y = (int)(c / GRID_N);
+    if (x == gx && y == gy) { endSt = (int32_t)k; break; }
+    float curG = gScore[k];
+    for (uint8_t nd = 0; nd < 4; nd++) {
+      int nx = x + DX[nd], ny = y + DY[nd];
+      if (nx < 0 || ny < 0 || nx >= GRID_N || ny >= GRID_N) continue;
+      if (blocked[ny * GRID_N + nx]) continue;
+      uint8_t dd = (uint8_t)((nd - d + 4) % 4);
+      float turnCost = dd ? 3.0f * (dd == 2 ? 2.0f : 1.0f) : 0.0f;
+      uint16_t nk = (uint16_t)((ny * GRID_N + nx) * 4 + nd);
+      float nc = curG + 1.0f + turnCost;
+      if (nc < gScore[nk]) {
+        gScore[nk] = nc;
+        parent[nk] = (int16_t)k;
+        pushH(nc + (float)(abs(nx - gx) + abs(ny - gy)), nk);
+      }
+    }
+  }
+
+  uint32_t elapsedMs = millis() - t0;
+  if (endSt < 0) {
+    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+    return false;
+  }
+
+  uint16_t pLen = 0;
+  for (int32_t k = endSt; k >= 0; k = parent[k]) pLen++;
+  uint16_t* rev = (uint16_t*)malloc(sizeof(uint16_t) * pLen);
+  if (!rev) {
+    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+    return false;
+  }
+  uint16_t idx = pLen;
+  for (int32_t k = endSt; k >= 0; k = parent[k]) rev[--idx] = (uint16_t)k;
+
+  uint8_t wpCount = 0;
+  float prevX = START_X_CM, prevY = START_Y_CM, totalDist = 0.0f;
+  char pathBuf[112] = "";
+  size_t pathPos = 0;
+  for (uint16_t i = 1; i < pLen; i++) {
+    uint8_t curD = (uint8_t)(rev[i] & 3);
+    if (i == pLen - 1 || curD != (uint8_t)(rev[i + 1] & 3)) {
+      if (wpCount >= MAX_WAYPOINTS) break;
+      float wx = ((float)((rev[i] >> 2) % GRID_N) + 0.5f) * 2.0f;
+      float wy = ((float)((rev[i] >> 2) / GRID_N) + 0.5f) * 2.0f;
+      gWaypoints[wpCount].xCm = wx;
+      gWaypoints[wpCount].yCm = wy;
+      totalDist += hypotf(wx - prevX, wy - prevY);
+      prevX = wx; prevY = wy;
+      if (pathPos + 14 < sizeof(pathBuf)) {
+        pathPos += (size_t)snprintf(pathBuf + pathPos, sizeof(pathBuf) - pathPos,
+                                    "%s(%.0f,%.0f)", wpCount ? "->" : "", wx, wy);
+      }
+      wpCount++;
+    }
+  }
+
+  free(rev); free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+  if (wpCount == 0) return false;
+
+  gNumWaypoints = wpCount;
+  gWpIdx = 0;
+  gStageIndex = 0;
+  strncpy(gActiveMissionId, isGoal2 ? "onboard-g2" : "onboard-g1", sizeof(gActiveMissionId) - 1);
+  gActiveMissionId[sizeof(gActiveMissionId) - 1] = '\0';
+  snprintf(outSummary, outSize, "goal=%s wps=%u dist=%.1fcm exp=%u t=%lums path=%s",
+           isGoal2 ? "G2" : "G1", (unsigned)wpCount, totalDist, (unsigned)expanded,
+           (unsigned long)elapsedMs, pathBuf);
   return true;
 }
 

@@ -41,6 +41,7 @@ export const MQTT_COMMANDS = Object.freeze([
   'SET_BACKUP_DISTANCE',
   'SET_TUNING',
   'SAVE_PRESET',
+  'PLAN_ONBOARD',
   'SET_POSE',
   'QUEUE_POSE_CORRECTION',
   'MANUAL',

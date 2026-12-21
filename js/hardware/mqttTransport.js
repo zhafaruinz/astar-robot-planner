@@ -1142,6 +1142,31 @@ export class MockMqttTransport extends BaseTransportAdapter {
       };
       return { ok: true, ack: this.#emitAck(cmdId, cmd, true, 'PRESET_SAVED', 'Active tuning preset saved permanently to NVS.') };
     }
+    if (cmd === 'PLAN_ONBOARD') {
+      if (d.navState === 'MOVING' || d.navState === 'TURNING' || d.navState === 'BACKUP' || d.navState === 'MANUAL') {
+        return { ok: false, error: 'ROBOT_MOVING', ack: this.#emitAck(cmdId, cmd, false, 'ROBOT_MOVING', 'Stop robot before running onboard A*.') };
+      }
+      const goalKey = String(args?.goal || 'g1').toLowerCase() === 'g2' ? 'g2' : 'g1';
+      const wps = goalKey === 'g2'
+        ? [[75, 15], [75, 53], [105, 53], [105, 107]]
+        : [[75, 15], [75, 53], [105, 53], [105, 107], [17, 107]];
+      const distCm = goalKey === 'g2' ? 156.0 : 244.0;
+      const expanded = goalKey === 'g2' ? 412 : 684;
+      const elapsedMs = goalKey === 'g2' ? 14 : 22;
+      const wpList = wps.map(([x, y]) => `(${x},${y})`).join('->');
+      const summary = `goal=${goalKey.toUpperCase()} wps=${wps.length} dist=${distCm.toFixed(1)}cm exp=${expanded} t=${elapsedMs}ms path=${wpList}`;
+      d.missionId = `onboard-${goalKey}`;
+      d.stageCount = wps.length;
+      d.stageIndex = 0;
+      this.onEvent({
+        type: 'event',
+        topic: this.topics.event,
+        raw: JSON.stringify({ v: '1.0', event: 'ONBOARD_PLAN', detail: summary, tMs: Date.now() }),
+        parsed: { type: 'event', event: 'ONBOARD_PLAN', detail: summary, tMs: Date.now() }
+      });
+      this.#emitTelemetry();
+      return { ok: true, ack: this.#emitAck(cmdId, cmd, true, 'ONBOARD_PLAN_OK', summary) };
+    }
     if (cmd === 'QUEUE_POSE_CORRECTION') {
       if (d.navState !== 'TURNING') {
         return { ok: false, error: 'NOT_TURNING', ack: this.#emitAck(cmdId, cmd, false, 'NOT_TURNING', 'Pose correction is accepted only during a navigation pivot.') };

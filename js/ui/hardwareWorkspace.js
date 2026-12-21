@@ -42,6 +42,8 @@ export class HardwareWorkspaceController {
     this.latestCommandState = null;
     this.latestMqttStatus = null;
     this.mqttTelLogCount = 0;
+    this.activeLiveTab = 'web'; // 'web' | 'onboard'
+    this.onboardGoal = 'g1';    // 'g1' | 'g2'
     this.activeTransportKind = 'serial'; // 'serial' | 'mqtt' | 'mqtt_mock'
     this.mqttHeartbeatTimer = null;
     this.telemetryWatchTimer = null;
@@ -619,6 +621,96 @@ export class HardwareWorkspaceController {
         showToast(this.toastRegion, { message: 'Preset tersimpan permanen di browser & Flash NVS ESP32.', tone: 'success' });
       }
     });
+
+    // Live Control sub-tabs: Kontrol Misi Web vs Otonom Onboard (A* ESP32)
+    const syncLiveTabUi = () => {
+      const isOnboard = this.activeLiveTab === 'onboard';
+      document.querySelectorAll('[data-live-tab]').forEach((btn) => {
+        btn.setAttribute('aria-selected', String(btn.dataset.liveTab === this.activeLiveTab));
+      });
+      const onboardPanel = $('live-onboard-panel');
+      if (onboardPanel) onboardPanel.hidden = !isOnboard;
+      const wasdPanel = $('monitor-wasd-panel');
+      if (wasdPanel && isOnboard) wasdPanel.hidden = true;
+      else if (wasdPanel && !isOnboard) {
+        const isMqtt = this.activeTransportKind === 'mqtt' || this.activeTransportKind === 'mqtt_mock' || $('hw-transport-mode')?.value === 'mqtt';
+        wasdPanel.hidden = !isMqtt;
+      }
+    };
+    document.querySelectorAll('[data-live-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.activeLiveTab = btn.dataset.liveTab === 'onboard' ? 'onboard' : 'web';
+        syncLiveTabUi();
+      });
+    });
+
+    // Onboard Goal 1 / Goal 2 selector pills
+    document.querySelectorAll('[data-onboard-goal]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        this.onboardGoal = chip.dataset.onboardGoal === 'g2' ? 'g2' : 'g1';
+        document.querySelectorAll('[data-onboard-goal]').forEach((c) => {
+          c.setAttribute('aria-pressed', String(c.dataset.onboardGoal === this.onboardGoal));
+        });
+        if ($('onboard-kpi-goal')) {
+          $('onboard-kpi-goal').textContent = this.onboardGoal === 'g2' ? 'G2 (106, 106)' : 'G1 (16, 106)';
+        }
+      });
+    });
+
+    // Run 3D A* onboard ESP32
+    $('btn-onboard-plan')?.addEventListener('click', async () => {
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter) {
+        showToast(this.toastRegion, { message: 'Hubungkan MQTT (atau Mock MQTT) terlebih dahulu.', tone: 'warning' });
+        return;
+      }
+      const btn = $('btn-onboard-plan');
+      if (btn) { btn.disabled = true; btn.textContent = 'Menghitung A* di ESP32…'; }
+      try {
+        const res = await adapter.sendCommand('PLAN_ONBOARD', { goal: this.onboardGoal }, { ttlMs: 8000, ackTimeoutMs: 6000 });
+        if (res && !res.ok) {
+          showToast(this.toastRegion, { message: `PLAN_ONBOARD gagal: ${res.error}`, tone: 'error' });
+        } else if (res?.ack?.message) {
+          this.#renderOnboardPlanSummary(res.ack.message);
+          showToast(this.toastRegion, { message: `ESP32 selesai menghitung A* (${this.onboardGoal.toUpperCase()}).`, tone: 'success' });
+        }
+      } finally {
+        if (btn) { btn.textContent = 'Hitung A* di ESP32 (PLAN)'; }
+        this.#renderConnectionAndTelemetry();
+      }
+    });
+
+    // Tactile drag-resize handle for Troubleshoot Console (mouse + touch)
+    const consoleHandle = $('hw-console-resize-handle');
+    const consolePre = $('hw-serial-console');
+    if (consoleHandle && consolePre) {
+      let dragStartY = 0;
+      let dragStartH = 0;
+      const onMove = (ev) => {
+        const nextH = Math.min(Math.round(window.innerHeight * 0.78), Math.max(120, dragStartH + (ev.clientY - dragStartY)));
+        consolePre.style.height = `${nextH}px`;
+        consolePre.classList.toggle('is-expanded', nextH >= 420);
+        const sizeBtn = $('btn-console-size');
+        if (sizeBtn) sizeBtn.textContent = nextH >= 420 ? 'Ringkas' : 'Perluas';
+      };
+      const onUp = (ev) => {
+        consoleHandle.classList.remove('is-dragging');
+        if (consoleHandle.hasPointerCapture?.(ev.pointerId)) consoleHandle.releasePointerCapture(ev.pointerId);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      consoleHandle.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        dragStartY = ev.clientY;
+        dragStartH = consolePre.getBoundingClientRect().height;
+        consoleHandle.classList.add('is-dragging');
+        consoleHandle.setPointerCapture?.(ev.pointerId);
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    }
 
     $('btn-hw-prepare-all')?.addEventListener('click', async () => {
       const adapter = this.#getActiveMqttAdapter();
@@ -1338,8 +1430,11 @@ export class HardwareWorkspaceController {
       this.#appendConsole(`MQTT STATUS [${evt.topic}] ${evt.parsed.state}${evt.parsed.reason ? ` (${evt.parsed.reason})` : ''}${staleNote}`, 'status');
     } else if (evt.type === 'reconnect') {
       this.#appendConsole(`[MQTT RECONNECT] ${evt.message}`, 'error');
-    } else if (evt.type === 'device_event') {
+    } else if (evt.type === 'device_event' || evt.type === 'event') {
       this.#appendConsole(`MQTT EVENT [${evt.topic}] ${evt.raw}`, 'safety');
+      if (evt.parsed?.event === 'ONBOARD_PLAN' && evt.parsed?.detail) {
+        this.#renderOnboardPlanSummary(evt.parsed.detail);
+      }
     } else if (evt.type === 'error') {
       this.#appendConsole(`[MQTT ERR] ${evt.message}`, 'error');
     }
@@ -1533,6 +1628,7 @@ export class HardwareWorkspaceController {
     if ($('btn-hw-prepare-all')) $('btn-hw-prepare-all').disabled = !g.canCalibrateImu || Boolean(this._preparingAll);
     if ($('btn-hw-apply-all')) $('btn-hw-apply-all').disabled = !g.canCalibrateImu;
     if ($('btn-hw-save-preset')) $('btn-hw-save-preset').disabled = ['MOVING', 'TURNING', 'BACKUP', 'MANUAL'].includes(g.robotState);
+    if ($('btn-onboard-plan')) $('btn-onboard-plan').disabled = !(isMqttConn && g.deviceState === 'online' && !['MOVING', 'TURNING', 'BACKUP', 'MANUAL'].includes(g.robotState));
 
     for (const id of ['btn-wasd-w', 'btn-wasd-a', 'btn-wasd-s', 'btn-wasd-d', 'btn-wasd-stop']) {
       const el = $(id);
@@ -1699,6 +1795,28 @@ export class HardwareWorkspaceController {
     const dx = Number(Number(dxCm).toFixed(2));
     const dy = Number(Number(dyCm).toFixed(2));
     return adapter.sendCommand('QUEUE_POSE_CORRECTION', { dxCm: dx, dyCm: dy }, { ttlMs: 2500, ackTimeoutMs: 1200 });
+  }
+
+  #renderOnboardPlanSummary(detail) {
+    const raw = String(detail || '').trim();
+    if (!raw) return;
+    const pick = (re) => (raw.match(re)?.[1] || '--');
+    const goal = pick(/goal=([A-Z0-9]+)/i);
+    const wps = pick(/wps=(\d+)/i);
+    const dist = pick(/dist=([\d.]+cm)/i);
+    const exp = pick(/exp=(\d+)/i);
+    const timeMs = pick(/t=(\d+ms)/i);
+    const pathStr = pick(/path=(.+)$/i);
+    if ($('onboard-kpi-goal') && goal !== '--') {
+      $('onboard-kpi-goal').textContent = goal === 'G2' ? 'G2 (106, 106)' : 'G1 (16, 106)';
+    }
+    if ($('onboard-kpi-wps')) $('onboard-kpi-wps').textContent = wps !== '--' ? `${wps} titik` : '--';
+    if ($('onboard-kpi-dist')) $('onboard-kpi-dist').textContent = dist;
+    if ($('onboard-kpi-perf')) $('onboard-kpi-perf').textContent = exp !== '--' ? `${exp} state · ${timeMs}` : timeMs;
+    const out = $('onboard-plan-output');
+    if (out) {
+      out.textContent = `[ESP32 ONBOARD 3D A*] Goal=${goal} | Waypoints=${wps} | Jarak=${dist} | Expanded=${exp} (${timeMs})\nRute: ${pathStr !== '--' ? pathStr : raw}`;
+    }
   }
 
   getDiagnostics() {

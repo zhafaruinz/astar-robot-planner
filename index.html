@@ -716,10 +716,41 @@
                 <p class="page-desc">Komunikasi USB Web Serial (AVR/ESP32), MQTT Wireless over WSS (EMQX Cloud — ESP32), Mock Offline, kontrol keselamatan eksplisit, dan impor log manual.</p>
               </div>
               <div class="action-row">
+                <div class="segmented-tabs" role="tablist" aria-label="Mode navigasi Live Control">
+                  <button type="button" class="seg-tab" id="tab-live-web" data-live-tab="web" role="tab" aria-selected="true">Kontrol Misi Web</button>
+                  <button type="button" class="seg-tab" id="tab-live-onboard" data-live-tab="onboard" role="tab" aria-selected="false">Otonom Onboard (A* ESP32)</button>
+                </div>
                 <span id="hw-conn-status" class="status-pill" data-state="idle">Offline</span>
                 <span id="monitor-source-badge" class="tag-provenance" data-source="untested">Disconnected</span>
                 <button type="button" class="btn btn-ghost btn-sm" data-jump-workspace="data:reports">Laporan / Ekspor</button>
               </div>
+            </div>
+
+            <!-- Dedicated Pure Autonomous Onboard A* Panel (ESP32 computes 3D A* locally) -->
+            <div id="live-onboard-panel" class="surface-panel onboard-panel" hidden>
+              <div class="surface-panel-header">
+                <div>
+                  <h3 class="panel-title">Otonom Onboard — 3D A* di Dalam ESP32</h3>
+                  <span class="panel-subtitle">Peta labirin 122×122 cm &amp; algoritma 3D A* <code>(x, y, heading)</code> dijalankan langsung oleh ESP32 (memenuhi poin 4C). Web hanya memicu tombol &amp; mencatat hasil ke log.</span>
+                </div>
+                <span class="tag-provenance" data-source="planned">MCU Onboard A*</span>
+              </div>
+              <div class="onboard-toolbar">
+                <div class="tuning-preset-chips" role="group" aria-label="Pilih target Goal onboard ESP32">
+                  <button type="button" class="preset-chip" id="btn-onboard-goal-g1" data-onboard-goal="g1" aria-pressed="true">Goal 1 · Kiri Atas (16, 106)</button>
+                  <button type="button" class="preset-chip" id="btn-onboard-goal-g2" data-onboard-goal="g2" aria-pressed="false">Goal 2 · Kanan Atas (106, 106)</button>
+                </div>
+                <div class="action-row" style="gap: var(--space-2);">
+                  <button type="button" class="btn btn-primary" id="btn-onboard-plan" disabled title="Jalankan perhitungan 3D A* langsung di ESP32 untuk Goal terpilih">Hitung A* di ESP32 (PLAN)</button>
+                </div>
+              </div>
+              <div class="onboard-kpi-grid" id="onboard-plan-kpis">
+                <div class="metric-item"><span class="metric-label">Goal Aktif</span><strong id="onboard-kpi-goal" class="metric-value mono">G1 (16, 106)</strong></div>
+                <div class="metric-item"><span class="metric-label">Waypoints</span><strong id="onboard-kpi-wps" class="metric-value mono">--</strong></div>
+                <div class="metric-item"><span class="metric-label">Total Jarak</span><strong id="onboard-kpi-dist" class="metric-value mono">--</strong></div>
+                <div class="metric-item"><span class="metric-label">Expanded / Waktu</span><strong id="onboard-kpi-perf" class="metric-value mono">--</strong></div>
+              </div>
+              <div id="onboard-plan-output" class="code-output onboard-plan-box">Belum ada hasil perhitungan onboard. Hubungkan MQTT, pilih Goal 1 atau Goal 2, lalu klik "Hitung A* di ESP32 (PLAN)".</div>
             </div>
 
             <div class="surface-panel">
@@ -999,6 +1030,9 @@
                   </div>
                 </div>
                 <pre id="hw-serial-console" class="code-output code-output-resizable">Console siap (Offline). Motor tidak pernah dijalankan otomatis saat koneksi.</pre>
+                <div id="hw-console-resize-handle" class="console-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Seret untuk mengubah tinggi troubleshoot console" title="Seret naik/turun untuk ubah tinggi konsol">
+                  <span class="console-resize-grip" aria-hidden="true"></span>
+                </div>
               </div>
             </div>
 
@@ -1265,6 +1299,9 @@
 
       <!-- Collapsible Bottom Utility Panel (Default Hidden) -->
       <section id="utility-panel" class="utility-panel" aria-label="Panel diagnostik bawah" hidden>
+        <div id="utility-resize-handle" class="console-resize-handle console-resize-handle-top" role="separator" aria-orientation="horizontal" aria-label="Seret untuk mengubah tinggi panel console bawah" title="Seret naik/turun untuk ubah tinggi console">
+          <span class="console-resize-grip" aria-hidden="true"></span>
+        </div>
         <div class="utility-header">
           <div class="utility-tabs" role="tablist" aria-label="Kategori diagnostik">
             <button type="button" class="util-tab-btn" data-util-tab="activity" role="tab" aria-selected="true">Activity log</button>
@@ -1272,6 +1309,8 @@
             <button type="button" class="util-tab-btn" data-util-tab="serial" role="tab" aria-selected="false">Serial mirror</button>
           </div>
           <div class="tool-group">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-util-shrink" title="Perkecil tinggi console" aria-label="Perkecil tinggi console">−</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-util-grow" title="Perbesar tinggi console" aria-label="Perbesar tinggi console">+</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-activity">Bersihkan</button>
             <button type="button" class="btn btn-ghost btn-icon" id="btn-close-utility" aria-label="Tutup panel bawah">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round"/></svg>

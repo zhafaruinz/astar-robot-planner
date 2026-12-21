@@ -544,11 +544,20 @@
 
 /* Tablet Adaptation (768px - 1023px) */
 @media (max-width: 1023px) {
+  html,
+  body {
+    overflow-x: clip;
+    overflow-y: auto;
+    height: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .app-shell,
   .app-shell.is-sidebar-collapsed {
     grid-template-columns: minmax(0, 1fr);
     min-height: 100dvh;
     height: auto;
+    overflow: visible;
   }
 
   .topbar .mobile-menu-btn {
@@ -600,6 +609,7 @@
 
   .main-column {
     grid-template-rows: auto minmax(0, 1fr) auto;
+    overflow: visible;
   }
 
   .workspace-body {
@@ -625,7 +635,8 @@
   }
 
   .page-workspace {
-    overflow-y: visible;
+    overflow: visible;
+    overscroll-behavior: auto;
     padding: var(--space-5);
   }
 
@@ -746,8 +757,9 @@
   }
 
   .utility-panel {
-    height: auto;
-    max-height: 45dvh;
+    height: var(--utility-height, 220px);
+    min-height: 120px;
+    max-height: 75dvh;
     padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px));
   }
 

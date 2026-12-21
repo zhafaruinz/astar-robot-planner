@@ -192,6 +192,51 @@ export class AppShellController {
       this.renderActivityLog();
     });
 
+    // Adjustable Bottom Utility Console height (drag handle + quick -/+ buttons)
+    const setUtilityHeight = (px) => {
+      const clamped = Math.min(Math.round(window.innerHeight * 0.78), Math.max(120, Math.round(px)));
+      document.documentElement.style.setProperty('--utility-height', `${clamped}px`);
+      const panel = $('utility-panel');
+      if (panel) {
+        panel.style.height = `${clamped}px`;
+        panel.style.maxHeight = '78dvh';
+      }
+      this.#notifyResize();
+    };
+    $('btn-util-grow')?.addEventListener('click', () => {
+      const cur = $('utility-panel')?.getBoundingClientRect().height || 220;
+      setUtilityHeight(cur + 90);
+    });
+    $('btn-util-shrink')?.addEventListener('click', () => {
+      const cur = $('utility-panel')?.getBoundingClientRect().height || 220;
+      setUtilityHeight(cur - 90);
+    });
+    const utilHandle = $('utility-resize-handle');
+    if (utilHandle) {
+      let startY = 0;
+      let startH = 0;
+      const onMove = (ev) => {
+        setUtilityHeight(startH + (startY - ev.clientY));
+      };
+      const onUp = (ev) => {
+        utilHandle.classList.remove('is-dragging');
+        if (utilHandle.hasPointerCapture?.(ev.pointerId)) utilHandle.releasePointerCapture(ev.pointerId);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      utilHandle.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        startY = ev.clientY;
+        startH = $('utility-panel')?.getBoundingClientRect().height || 220;
+        utilHandle.classList.add('is-dragging');
+        utilHandle.setPointerCapture?.(ev.pointerId);
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    }
+
     // Utility drawer tabs
     document.querySelectorAll('[data-util-tab]').forEach((tab) => {
       tab.addEventListener('click', () => {

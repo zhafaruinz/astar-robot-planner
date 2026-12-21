@@ -891,15 +891,97 @@
 
 .code-output-resizable {
   height: 280px;
-  min-height: 160px;
-  max-height: 75vh;
+  min-height: 120px;
+  max-height: 78vh;
   resize: vertical;
   overflow: auto;
   border: 1px solid var(--border-subtle);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
 .code-output-resizable.is-expanded {
   height: 520px;
+}
+
+/* Tactile Console Resize Handle (Desktop mouse + Mobile touch) */
+.console-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-top: 0;
+  border-bottom-left-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background-color var(--m-in) var(--ease-ui);
+}
+
+.console-resize-handle-top {
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+}
+
+.console-resize-handle:hover,
+.console-resize-handle.is-dragging {
+  background-color: rgba(143, 166, 142, 0.16);
+}
+
+.console-resize-grip {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--border-strong);
+  transition: background-color var(--m-in) var(--ease-ui), width var(--m-in) var(--ease-ui);
+}
+
+.console-resize-handle:hover .console-resize-grip,
+.console-resize-handle.is-dragging .console-resize-grip {
+  width: 54px;
+  background-color: var(--accent-primary);
+}
+
+/* Dedicated Onboard A* Panel */
+.onboard-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.onboard-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.onboard-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.onboard-plan-box {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 76px;
+  max-height: 220px;
+}
+
+@media (max-width: 767px) {
+  .onboard-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wasd-live-map-canvas {
+    touch-action: pan-y;
+  }
 }
 
 .log-textarea {

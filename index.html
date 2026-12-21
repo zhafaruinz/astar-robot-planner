@@ -821,63 +821,86 @@
                 <button type="button" class="btn btn-danger" id="btn-hw-estop" disabled>E-STOP</button>
                 <button type="button" class="btn" id="btn-hw-go" disabled>GO</button>
                 <button type="button" class="btn btn-ghost" id="btn-hw-clear-fault" disabled>Reset Fault</button>
-                <button type="button" class="btn btn-ghost" id="btn-hw-cal-imu" disabled title="Kalibrasi ulang bias gyro MPU6050 dan reset sudut yaw saat robot diam">Kalibrasi IMU</button>
-                <button type="button" class="btn btn-ghost" id="btn-hw-reset-enc" disabled title="Reset hitungan pulsa encoder kiri dan kanan ke 0">Reset Encoder</button>
-                <label class="inline-control" for="hw-straight-speed" style="margin-left: auto;" title="Skala kecepatan lurus (STRAIGHT_CM_PER_SEC). Rumus: nilai_baru = lama × (jarak_aktual / jarak_target).">
-                  <span>Skala (cm/s)</span>
-                  <input type="number" id="hw-straight-speed" class="text-input mono" value="28" min="5" max="120" step="0.5" inputmode="decimal" aria-label="Skala kecepatan lurus dalam cm per detik (5 hingga 120)" style="width: 78px;">
-                </label>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-speed" disabled title="Kirim nilai STRAIGHT_CM_PER_SEC baru ke ESP32 tanpa flash ulang">Set Skala</button>
-              </div>
-              <div class="action-row" style="margin-top: var(--space-3); gap: var(--space-3); flex-wrap: wrap;">
-                <label class="inline-control" for="hw-obstacle-stop-cm" title="Jarak hard-halt sensor depan. Pada stage perantara, nilai ini mengakhiri gerak maju dan memulai belokan yang direncanakan; pada stage terakhir, robot berhenti aman.">
-                  <span>Ultrasonic Halt (cm)</span>
-                  <input type="number" id="hw-obstacle-stop-cm" class="text-input mono" value="16" min="1" max="50" step="0.5" inputmode="decimal" aria-label="Jarak halt ultrasonik, 1 sampai 50 sentimeter" style="width: 78px;">
-                </label>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-obstacle-stop" disabled title="Terapkan jarak halt ultrasonik ke ESP32 tanpa flash ulang; robot harus diam">Terapkan Jarak Halt</button>
-                <label class="inline-control" for="hw-backup-trigger-cm" title="Pemicu reverse hanya digunakan sebagai pemulihan setelah Ultrasonic Halt tercapai dan sisi belokan yang direncanakan masih terhalang.">
-                  <span>Reverse Recovery Trigger (cm)</span>
-                  <input type="number" id="hw-backup-trigger-cm" class="text-input mono" value="5" min="1" max="30" step="0.5" inputmode="decimal" aria-label="Jarak pemicu pemulihan reverse, 1 sampai 30 sentimeter" style="width: 78px;">
-                </label>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-backup-trigger" disabled title="Terapkan jarak pemicu pemulihan reverse ke ESP32 tanpa flash ulang; robot harus diam">Terapkan Trigger</button>
-                <label class="inline-control" for="hw-backup-distance-cm" title="Target jarak tempuh mundur; firmware tetap menunggu clearance sensor depan dan membatasi jarak maksimum 18 cm.">
-                  <span>Reverse Distance (cm)</span>
-                  <input type="number" id="hw-backup-distance-cm" class="text-input mono" value="5" min="2" max="18" step="0.5" inputmode="decimal" aria-label="Target jarak mundur, 2 sampai 18 sentimeter" style="width: 78px;">
-                </label>
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-backup-distance" disabled title="Terapkan target jarak mundur ke ESP32 tanpa flash ulang; robot harus diam">Set Distance</button>
-                <span class="panel-subtitle">Halt: 1–50 cm · Reverse recovery trigger: 1–30 cm · Reverse target: 2–18 cm (default 5 cm) · step 0.5 cm. Forward stage selalu berhenti di Halt dahulu; reverse hanya dipakai jika sisi belokan masih terhalang.</span>
+                <div class="safety-prep-group">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-hw-prepare-all" disabled title="1-klik: Kalibrasi IMU → Reset Encoder → Terapkan semua tuning & ultrasonik → Simpan permanen ke ESP32 (motor tetap DISARMED)">Siap Jalan</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-cal-imu" disabled title="Kalibrasi ulang bias gyro MPU6050 dan reset sudut yaw saat robot diam">Kalibrasi IMU</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-reset-enc" disabled title="Reset hitungan pulsa encoder kiri dan kanan ke 0">Reset Encoder</button>
+                </div>
               </div>
               <div id="monitor-safety-reason" class="panel-subtitle" role="status" aria-live="polite" style="margin-top: var(--space-2);">
                 Hubungkan perangkat dan pastikan telemetry aktif (fresh) sebelum mengaktifkan ARM atau GO.
               </div>
 
-              <!-- Live Motor & Turn Tuning (MQTT, no re-flash needed) -->
-              <details class="panel-section" id="monitor-tuning-panel" style="margin-top: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: rgba(0, 0, 0, 0.16);">
-                <summary style="cursor: pointer; font-weight: 600; font-size: 13px; color: var(--text-primary);">
-                  Tuning Motor &amp; Belok Misi A* (Live, Tanpa Flash Ulang)
+              <!-- Unified Collapsible Tuning & Preset Drawer (decluttered, calm workstation layout) -->
+              <details class="tuning-drawer" id="monitor-tuning-panel">
+                <summary class="tuning-drawer-summary">
+                  <span class="tuning-drawer-title">Parameter &amp; Preset Misi A*</span>
+                  <span class="tuning-summary-pill mono" id="tuning-summary-pill">23 cm/s · PWM 155/115 · Turn 115–120 · Halt 10 cm</span>
                 </summary>
-                <div class="action-row" style="gap: var(--space-3); margin-top: var(--space-3); flex-wrap: wrap;">
-                  <label class="inline-control" for="tune-kick-pwm" title="KICK_PWM: sentakan awal 60 ms dari posisi diam (0–255)">
-                    <span>KICK_PWM</span>
-                    <input type="number" id="tune-kick-pwm" class="text-input mono" value="100" min="0" max="255" step="5" inputmode="numeric" style="width: 74px;">
-                  </label>
-                  <label class="inline-control" for="tune-cruise-pwm" title="DRIVE_CRUISE_PWM: PWM jalan lurus misi A* (0–255)">
-                    <span>CRUISE_PWM</span>
-                    <input type="number" id="tune-cruise-pwm" class="text-input mono" value="85" min="0" max="255" step="5" inputmode="numeric" style="width: 74px;">
-                  </label>
-                  <label class="inline-control" for="tune-turn-scale" title="TURN_SCALE: rasio PWM belok relatif (0.10–1.50)">
-                    <span>TURN_SCALE</span>
-                    <input type="number" id="tune-turn-scale" class="text-input mono" value="0.50" min="0.1" max="1.5" step="0.05" inputmode="decimal" style="width: 74px;">
-                  </label>
-                  <label class="inline-control" for="tune-turn-min" title="TURN_MIN_PWM: PWM minimum saat belok (0–255)">
-                    <span>TURN_MIN</span>
-                    <input type="number" id="tune-turn-min" class="text-input mono" value="75" min="0" max="255" step="5" inputmode="numeric" style="width: 74px;">
-                  </label>
-                  <label class="inline-control" for="tune-turn-max" title="TURN_MAX_PWM: PWM maksimum saat belok (0–255)">
-                    <span>TURN_MAX</span>
-                    <input type="number" id="tune-turn-max" class="text-input mono" value="98" min="0" max="255" step="5" inputmode="numeric" style="width: 74px;">
-                  </label>
-                  <button type="button" class="btn btn-sm" id="btn-hw-set-tuning" disabled title="Kirim kelima parameter tuning ke ESP32 tanpa flash ulang">Terapkan Tuning</button>
+                <div class="tuning-drawer-body">
+                  <div class="tuning-preset-bar">
+                    <div class="tuning-preset-chips" role="group" aria-label="Preset cepat tuning robot">
+                      <button type="button" class="preset-chip" data-tuning-preset="optimal" aria-pressed="true">Optimal</button>
+                      <button type="button" class="preset-chip" data-tuning-preset="slow" aria-pressed="false">Lambat</button>
+                      <button type="button" class="preset-chip" data-tuning-preset="fast" aria-pressed="false">Cepat</button>
+                      <button type="button" class="preset-chip" data-tuning-preset="saved" id="btn-preset-saved" aria-pressed="false" hidden>Tersimpan</button>
+                    </div>
+                    <div class="action-row" style="gap: var(--space-2);">
+                      <button type="button" class="btn btn-sm" id="btn-hw-apply-all" disabled title="Kirim seluruh parameter motor, skala, dan ultrasonik ke ESP32 sekaligus">Terapkan Semua</button>
+                      <button type="button" class="btn btn-primary btn-sm" id="btn-hw-save-preset" disabled title="Terapkan semua parameter lalu simpan permanen di browser & Flash NVS ESP32">Simpan Permanen</button>
+                    </div>
+                  </div>
+
+                  <div class="tuning-groups-grid">
+                    <div class="tuning-group-card">
+                      <div class="tuning-group-label">Motor, Skala &amp; Belok</div>
+                      <div class="tuning-fields-grid">
+                        <label class="tuning-field" for="hw-straight-speed" title="STRAIGHT_CM_PER_SEC (5–120 cm/s)">
+                          <span>Skala (cm/s)</span>
+                          <input type="number" id="hw-straight-speed" class="text-input mono" value="23" min="5" max="120" step="0.5" inputmode="decimal">
+                        </label>
+                        <label class="tuning-field" for="tune-kick-pwm" title="KICK_PWM: sentakan awal 60 ms dari diam (0–255)">
+                          <span>KICK_PWM</span>
+                          <input type="number" id="tune-kick-pwm" class="text-input mono" value="155" min="0" max="255" step="5" inputmode="numeric">
+                        </label>
+                        <label class="tuning-field" for="tune-cruise-pwm" title="DRIVE_CRUISE_PWM: PWM jalan lurus misi A* (0–255)">
+                          <span>CRUISE_PWM</span>
+                          <input type="number" id="tune-cruise-pwm" class="text-input mono" value="115" min="0" max="255" step="5" inputmode="numeric">
+                        </label>
+                        <label class="tuning-field" for="tune-turn-scale" title="TURN_SCALE: rasio PWM belok relatif (0.10–1.50)">
+                          <span>TURN_SCALE</span>
+                          <input type="number" id="tune-turn-scale" class="text-input mono" value="0.60" min="0.1" max="1.5" step="0.05" inputmode="decimal">
+                        </label>
+                        <label class="tuning-field" for="tune-turn-min" title="TURN_MIN_PWM: PWM minimum saat belok (0–255)">
+                          <span>TURN_MIN</span>
+                          <input type="number" id="tune-turn-min" class="text-input mono" value="115" min="0" max="255" step="5" inputmode="numeric">
+                        </label>
+                        <label class="tuning-field" for="tune-turn-max" title="TURN_MAX_PWM: PWM maksimum saat belok (0–255)">
+                          <span>TURN_MAX</span>
+                          <input type="number" id="tune-turn-max" class="text-input mono" value="120" min="0" max="255" step="5" inputmode="numeric">
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="tuning-group-card">
+                      <div class="tuning-group-label">Ultrasonik &amp; Pemulihan Mundur</div>
+                      <div class="tuning-fields-grid tuning-fields-3">
+                        <label class="tuning-field" for="hw-obstacle-stop-cm" title="Jarak hard-halt sensor depan (1–50 cm, step 0.5)">
+                          <span>Halt (cm)</span>
+                          <input type="number" id="hw-obstacle-stop-cm" class="text-input mono" value="10" min="1" max="50" step="0.5" inputmode="decimal">
+                        </label>
+                        <label class="tuning-field" for="hw-backup-trigger-cm" title="Pemicu reverse recovery jika sisi belokan masih terhalang (1–30 cm)">
+                          <span>Rev Trigger</span>
+                          <input type="number" id="hw-backup-trigger-cm" class="text-input mono" value="5" min="1" max="30" step="0.5" inputmode="decimal">
+                        </label>
+                        <label class="tuning-field" for="hw-backup-distance-cm" title="Target jarak mundur (2–18 cm; clearance 12 cm tetap wajib)">
+                          <span>Rev Jarak</span>
+                          <input type="number" id="hw-backup-distance-cm" class="text-input mono" value="2" min="2" max="18" step="0.5" inputmode="decimal">
+                        </label>
+                      </div>
+                      <p class="panel-subtitle tuning-helper">Forward stage berhenti di <strong>Halt</strong> dahulu; reverse recovery aktif jika sisi belokan masih terhalang. Nilai tersimpan di <strong>Flash NVS ESP32</strong> tetap bertahan setelah restart.</p>
+                    </div>
+                  </div>
                 </div>
               </details>
 

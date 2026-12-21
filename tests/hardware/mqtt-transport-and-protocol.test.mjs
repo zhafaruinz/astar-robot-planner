@@ -405,7 +405,7 @@ await test('7. ESP32-only MQTT compatibility, AVR blocking, and TLS CA firmware 
   assert.ok(espGen.code.includes('BACKUP_STOP_MS'), 'Generated firmware must stop and settle before obstacle reverse');
   assert.ok(espGen.code.includes('gBackupDistanceCm >= BACKUP_MIN_DISTANCE_CM'), 'Reverse must cover a minimum measured travel distance before resuming');
   assert.ok(espGen.code.includes('gBackupDistanceCm >= gBackupTargetCm'), 'Reverse must meet the configurable target distance before resuming');
-  assert.ok(espGen.code.includes('BACKUP_DISTANCE_CM_DEFAULT = 5.0f'), 'Generated firmware must initialize the reverse travel target from configuration');
+  assert.ok(espGen.code.includes('BACKUP_DISTANCE_CM_DEFAULT = 2.0f'), 'Generated firmware must initialize the reverse travel target from configuration');
   assert.ok(espGen.code.includes('obstacleBackupDistanceCm') && espGen.code.includes('backupDistanceCm'), 'Telemetry must report reverse target and estimated distance progress');
   assert.ok(espGen.code.includes('SET_BACKUP_DISTANCE'), 'Generated firmware must accept live reverse-distance updates');
   assert.ok(espGen.code.includes('char tel[1024]'), 'Generated firmware telemetry buffer must accommodate expanded JSON');
@@ -721,6 +721,38 @@ await test('12. CALIBRATE_IMU command lifecycle & Dual-Encoder Sync PID in gener
   assert.ok(gen.code.includes('const float OPEN_SIDE_CM'));
   assert.ok(gen.code.includes('const float KP_ENC'));
   assert.ok(gen.code.includes('float errEnc = (float)(dL - dR);'));
+});
+
+await test('13. SAVE_PRESET command lifecycle, NVS persistence hooks & golden motor defaults', async () => {
+  const mock = new MockMqttTransport({ robotId: '001' });
+  await mock.connect();
+  await mock.sendCommand('SET_SPEED', { cmPerSec: 23 });
+  await mock.sendCommand('SET_TUNING', { kickPwm: 155, cruisePwm: 115, turnScale: 0.6, turnMinPwm: 115, turnMaxPwm: 120 });
+  const saveOk = await mock.sendCommand('SAVE_PRESET');
+  assert.equal(saveOk.ok, true);
+  assert.equal(saveOk.ack.code, 'PRESET_SAVED');
+  assert.equal(mock.device.savedPreset.straightCmPerSec, 23);
+  assert.equal(mock.device.savedPreset.kickPwm, 155);
+
+  await mock.sendCommand('ARM');
+  await mock.sendCommand('GO');
+  const saveBlocked = await mock.sendCommand('SAVE_PRESET');
+  assert.equal(saveBlocked.ok, false);
+  assert.equal(saveBlocked.ack.code, 'ROBOT_MOVING');
+  await mock.disconnect();
+
+  const { planResult, params } = getBaselinePlan();
+  const espMqtt = createDefaultHardwareConfig('esp32-devkit');
+  espMqtt.components.communication = 'comm-mqtt-esp32';
+  const gen = generateMultiMcuFirmware({ hwConfig: espMqtt, planResult, params, startHeading: DEFAULT_HEADING });
+  assert.equal(gen.ok, true);
+  assert.ok(gen.code.includes('#include <Preferences.h>'));
+  assert.ok(gen.code.includes('void loadSavedPreset()'));
+  assert.ok(gen.code.includes('bool savePresetToNvs()'));
+  assert.ok(gen.code.includes('strcmp(cmd, "SAVE_PRESET") == 0'));
+  assert.ok(gen.code.includes('KICK_PWM         = 155'));
+  assert.ok(gen.code.includes('DRIVE_CRUISE_PWM = 115'));
+  assert.ok(gen.code.includes('STRAIGHT_CM_PER_SEC = 23.0f'));
 });
 
 console.log(`ALL ${results.length} MQTT WIRELESS & PROTOCOL TESTS PASSED:`);

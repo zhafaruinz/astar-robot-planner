@@ -436,112 +436,238 @@ export class HardwareWorkspaceController {
       }
     });
 
-    $('btn-hw-set-speed')?.addEventListener('click', async () => {
-      const adapter = this.#getActiveMqttAdapter();
-      if (!adapter) return;
-      const el = $('hw-straight-speed');
+    // Unified Preset, Apply-All, Permanent ESP32 NVS Save & 1-Click "Siap Jalan"
+    const PRESET_STORAGE_KEY = 'astar.robot.tuningPreset.v1';
+    const TUNING_PRESETS = {
+      optimal: { cmPerSec: 23, kickPwm: 155, cruisePwm: 115, turnScale: 0.60, turnMinPwm: 115, turnMaxPwm: 120, stopCm: 10, backupCm: 5, distanceCm: 2 },
+      slow:    { cmPerSec: 18, kickPwm: 140, cruisePwm: 95,  turnScale: 0.55, turnMinPwm: 105, turnMaxPwm: 112, stopCm: 12, backupCm: 5, distanceCm: 3 },
+      fast:    { cmPerSec: 30, kickPwm: 175, cruisePwm: 135, turnScale: 0.65, turnMinPwm: 125, turnMaxPwm: 135, stopCm: 12, backupCm: 5, distanceCm: 2 }
+    };
+
+    const loadSavedLocalPreset = () => {
+      try {
+        const raw = window.localStorage?.getItem(PRESET_STORAGE_KEY);
+        if (!raw) return null;
+        const p = JSON.parse(raw);
+        if (!p || typeof p !== 'object' || !Number.isFinite(Number(p.cmPerSec))) return null;
+        return p;
+      } catch {
+        return null;
+      }
+    };
+
+    const saveLocalPreset = (p) => {
+      try {
+        window.localStorage?.setItem(PRESET_STORAGE_KEY, JSON.stringify(p));
+        const savedChip = $('btn-preset-saved');
+        if (savedChip) savedChip.hidden = false;
+      } catch { /* ignore storage quota errors */ }
+    };
+
+    const readHalfStep = (id, min, max, fallback) => {
+      const el = $(id);
       const raw = el && el.value !== '' ? Number(el.value) : NaN;
-      const cmPerSec = Number.isFinite(raw) ? Math.min(120, Math.max(5, Number(raw.toFixed(1)))) : 28;
-      if (el) el.value = String(cmPerSec);
-      const res = await adapter.sendCommand('SET_SPEED', { cmPerSec });
-      if (res && !res.ok) {
-        showToast(this.toastRegion, { message: `Set Skala gagal: ${res.error}`, tone: 'error' });
-      } else {
-        showToast(this.toastRegion, { message: `Skala jarak diatur ke ${cmPerSec} cm/s (tanpa flash ulang).`, tone: 'success' });
-      }
-    });
+      const clamped = Number.isFinite(raw) ? Math.min(max, Math.max(min, Math.round(raw * 2) / 2)) : fallback;
+      if (el) el.value = String(Number(clamped.toFixed(1)));
+      return Number(clamped.toFixed(1));
+    };
 
-    $('hw-obstacle-stop-cm')?.addEventListener('input', (event) => { event.currentTarget.dataset.userEdited = 'true'; });
-    $('hw-backup-trigger-cm')?.addEventListener('input', (event) => { event.currentTarget.dataset.userEdited = 'true'; });
-    $('hw-backup-distance-cm')?.addEventListener('input', (event) => { event.currentTarget.dataset.userEdited = 'true'; });
-
-    $('btn-hw-set-obstacle-stop')?.addEventListener('click', async () => {
-      const adapter = this.#getActiveMqttAdapter();
-      if (!adapter) return;
-      const el = $('hw-obstacle-stop-cm');
+    const readIntRange = (id, min, max, fallback) => {
+      const el = $(id);
       const raw = el && el.value !== '' ? Number(el.value) : NaN;
-      if (!Number.isFinite(raw) || raw < 1 || raw > 50 || Math.abs(raw * 2 - Math.round(raw * 2)) > 1e-6) {
-        showToast(this.toastRegion, { message: 'Jarak halt harus berada dalam rentang 1–50 cm.', tone: 'error' });
-        return;
-      }
-      const stopCm = Number(raw.toFixed(1));
-      if (el) el.value = String(stopCm);
-      const res = await adapter.sendCommand('SET_OBSTACLE_STOP', { stopCm });
-      if (res && !res.ok) {
-        showToast(this.toastRegion, { message: `Pengaturan jarak halt gagal: ${res.error}`, tone: 'error' });
-      } else {
-        if (el) delete el.dataset.userEdited;
-        this._lastDeviceObstacleStopCm = stopCm;
-        showToast(this.toastRegion, { message: `Jarak halt ultrasonik depan diterapkan: ${stopCm} cm.`, tone: 'success' });
-      }
-    });
+      const clamped = Number.isFinite(raw) ? Math.min(max, Math.max(min, Math.round(raw))) : fallback;
+      if (el) el.value = String(clamped);
+      return clamped;
+    };
 
-    $('btn-hw-set-backup-trigger')?.addEventListener('click', async () => {
-      const adapter = this.#getActiveMqttAdapter();
-      if (!adapter) return;
-      const el = $('hw-backup-trigger-cm');
-      const raw = el && el.value !== '' ? Number(el.value) : NaN;
-      if (!Number.isFinite(raw) || raw < 1 || raw > 30 || Math.abs(raw * 2 - Math.round(raw * 2)) > 1e-6) {
-        showToast(this.toastRegion, { message: 'Jarak pemicu reverse harus berada dalam rentang 1–30 cm.', tone: 'error' });
-        return;
-      }
-      const backupCm = Number(raw.toFixed(1));
-      if (el) el.value = String(backupCm);
-      const res = await adapter.sendCommand('SET_BACKUP_TRIGGER', { backupCm });
-      if (res && !res.ok) {
-        showToast(this.toastRegion, { message: `Pengaturan jarak reverse gagal: ${res.error}`, tone: 'error' });
-      } else {
-        if (el) delete el.dataset.userEdited;
-        this._lastDeviceBackupTriggerCm = backupCm;
-        showToast(this.toastRegion, { message: `Reverse akan dimulai saat sensor depan membaca ${backupCm} cm atau kurang.`, tone: 'success' });
-      }
-    });
-
-    $('btn-hw-set-backup-distance')?.addEventListener('click', async () => {
-      const adapter = this.#getActiveMqttAdapter();
-      if (!adapter) return;
-      const el = $('hw-backup-distance-cm');
-      const raw = el && el.value !== '' ? Number(el.value) : NaN;
-      if (!Number.isFinite(raw) || raw < 2 || raw > 18 || Math.abs(raw * 2 - Math.round(raw * 2)) > 1e-6) {
-        showToast(this.toastRegion, { message: 'Target jarak mundur harus berada dalam rentang 2–18 cm.', tone: 'error' });
-        return;
-      }
-      const distanceCm = Number(raw.toFixed(1));
-      if (el) el.value = String(distanceCm);
-      const res = await adapter.sendCommand('SET_BACKUP_DISTANCE', { distanceCm });
-      if (res && !res.ok) {
-        showToast(this.toastRegion, { message: `Pengaturan jarak mundur gagal: ${res.error}`, tone: 'error' });
-      } else {
-        if (el) delete el.dataset.userEdited;
-        this._lastDeviceBackupDistanceCm = distanceCm;
-        showToast(this.toastRegion, { message: `Target jarak mundur diterapkan: ${distanceCm} cm; clearance sensor tetap menjadi syarat keselamatan.`, tone: 'success' });
-      }
-    });
-
-    $('btn-hw-set-tuning')?.addEventListener('click', async () => {
-      const adapter = this.#getActiveMqttAdapter();
-      if (!adapter) return;
-      const readInt = (id, fallback) => {
-        const el = $(id);
-        const raw = el && el.value !== '' ? Number(el.value) : NaN;
-        const v = Number.isFinite(raw) ? Math.min(255, Math.max(0, Math.round(raw))) : fallback;
-        if (el) el.value = String(v);
-        return v;
-      };
-      const kickPwm = readInt('tune-kick-pwm', 100);
-      const cruisePwm = readInt('tune-cruise-pwm', 85);
-      const turnMinPwm = readInt('tune-turn-min', 75);
-      const turnMaxPwm = Math.max(turnMinPwm, readInt('tune-turn-max', 98));
+    const readAllTuningParams = () => {
+      const cmPerSec = readHalfStep('hw-straight-speed', 5, 120, 23);
+      const stopCm = readHalfStep('hw-obstacle-stop-cm', 1, 50, 10);
+      const backupCm = readHalfStep('hw-backup-trigger-cm', 1, 30, 5);
+      const distanceCm = readHalfStep('hw-backup-distance-cm', 2, 18, 2);
+      const kickPwm = readIntRange('tune-kick-pwm', 0, 255, 155);
+      const cruisePwm = readIntRange('tune-cruise-pwm', 0, 255, 115);
+      const turnMinPwm = readIntRange('tune-turn-min', 0, 255, 115);
+      const turnMaxPwm = Math.max(turnMinPwm, readIntRange('tune-turn-max', 0, 255, 120));
       if ($('tune-turn-max')) $('tune-turn-max').value = String(turnMaxPwm);
       const scEl = $('tune-turn-scale');
       const rawSc = scEl && scEl.value !== '' ? Number(scEl.value) : NaN;
-      const turnScale = Number.isFinite(rawSc) ? Math.min(1.5, Math.max(0.1, Number(rawSc.toFixed(2)))) : 0.5;
+      const turnScale = Number.isFinite(rawSc) ? Math.min(1.5, Math.max(0.1, Number(rawSc.toFixed(2)))) : 0.6;
       if (scEl) scEl.value = turnScale.toFixed(2);
-      const res = await adapter.sendCommand('SET_TUNING', { kickPwm, cruisePwm, turnScale, turnMinPwm, turnMaxPwm });
-      if (res && !res.ok) {
-        showToast(this.toastRegion, { message: `Terapkan Tuning gagal: ${res.error}`, tone: 'error' });
+      return { cmPerSec, stopCm, backupCm, distanceCm, kickPwm, cruisePwm, turnScale, turnMinPwm, turnMaxPwm };
+    };
+
+    const updateTuningSummaryPill = () => {
+      const pill = $('tuning-summary-pill');
+      if (!pill) return;
+      const cm = $('hw-straight-speed')?.value || '23';
+      const k = $('tune-kick-pwm')?.value || '155';
+      const cr = $('tune-cruise-pwm')?.value || '115';
+      const tMin = $('tune-turn-min')?.value || '115';
+      const tMax = $('tune-turn-max')?.value || '120';
+      const halt = $('hw-obstacle-stop-cm')?.value || '10';
+      pill.textContent = `${cm} cm/s · PWM ${k}/${cr} · Turn ${tMin}–${tMax} · Halt ${halt} cm`;
+    };
+
+    const writeTuningToInputs = (p, activeChipKey = null) => {
+      if (!p) return;
+      const setVal = (id, v) => { const el = $(id); if (el && v !== undefined) { el.value = String(v); el.dataset.userEdited = 'true'; } };
+      setVal('hw-straight-speed', p.cmPerSec);
+      setVal('tune-kick-pwm', p.kickPwm);
+      setVal('tune-cruise-pwm', p.cruisePwm);
+      setVal('tune-turn-scale', Number(p.turnScale).toFixed(2));
+      setVal('tune-turn-min', p.turnMinPwm);
+      setVal('tune-turn-max', p.turnMaxPwm);
+      setVal('hw-obstacle-stop-cm', p.stopCm);
+      setVal('hw-backup-trigger-cm', p.backupCm);
+      setVal('hw-backup-distance-cm', p.distanceCm);
+      document.querySelectorAll('[data-tuning-preset]').forEach((chip) => {
+        chip.setAttribute('aria-pressed', chip.dataset.tuningPreset === activeChipKey ? 'true' : 'false');
+      });
+      updateTuningSummaryPill();
+    };
+
+    // Hydrate saved browser preset on startup if present
+    const existingSavedPreset = loadSavedLocalPreset();
+    if (existingSavedPreset) {
+      const savedChip = $('btn-preset-saved');
+      if (savedChip) savedChip.hidden = false;
+      writeTuningToInputs(existingSavedPreset, 'saved');
+    } else {
+      updateTuningSummaryPill();
+    }
+
+    for (const id of [
+      'hw-straight-speed', 'hw-obstacle-stop-cm', 'hw-backup-trigger-cm', 'hw-backup-distance-cm',
+      'tune-kick-pwm', 'tune-cruise-pwm', 'tune-turn-scale', 'tune-turn-min', 'tune-turn-max'
+    ]) {
+      $(id)?.addEventListener('input', (event) => {
+        event.currentTarget.dataset.userEdited = 'true';
+        document.querySelectorAll('[data-tuning-preset]').forEach((chip) => chip.setAttribute('aria-pressed', 'false'));
+        updateTuningSummaryPill();
+      });
+    }
+
+    document.querySelectorAll('[data-tuning-preset]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const key = chip.dataset.tuningPreset;
+        const preset = key === 'saved' ? loadSavedLocalPreset() : TUNING_PRESETS[key];
+        if (!preset) return;
+        writeTuningToInputs(preset, key);
+        showToast(this.toastRegion, { message: `Preset "${chip.textContent.trim()}" dimuat ke form. Klik Terapkan Semua atau Siap Jalan.`, tone: 'info' });
+      });
+    });
+
+    const sendAllTuningToDevice = async (adapter) => {
+      const p = readAllTuningParams();
+      updateTuningSummaryPill();
+      const steps = [
+        ['Skala', () => adapter.sendCommand('SET_SPEED', { cmPerSec: p.cmPerSec })],
+        ['Tuning PWM', () => adapter.sendCommand('SET_TUNING', {
+          kickPwm: p.kickPwm, cruisePwm: p.cruisePwm, turnScale: p.turnScale, turnMinPwm: p.turnMinPwm, turnMaxPwm: p.turnMaxPwm
+        })],
+        ['Halt Depan', () => adapter.sendCommand('SET_OBSTACLE_STOP', { stopCm: p.stopCm })],
+        ['Rev Trigger', () => adapter.sendCommand('SET_BACKUP_TRIGGER', { backupCm: p.backupCm })],
+        ['Rev Jarak', () => adapter.sendCommand('SET_BACKUP_DISTANCE', { distanceCm: p.distanceCm })]
+      ];
+      for (const [label, fn] of steps) {
+        const res = await fn();
+        if (res && !res.ok) {
+          return { ok: false, failedAt: label, error: res.error || 'Gagal mengirim perintah' };
+        }
+      }
+      for (const id of ['hw-obstacle-stop-cm', 'hw-backup-trigger-cm', 'hw-backup-distance-cm']) {
+        if ($(id)) delete $(id).dataset.userEdited;
+      }
+      this._lastDeviceObstacleStopCm = p.stopCm;
+      this._lastDeviceBackupTriggerCm = p.backupCm;
+      this._lastDeviceBackupDistanceCm = p.distanceCm;
+      return { ok: true, params: p };
+    };
+
+    $('btn-hw-apply-all')?.addEventListener('click', async () => {
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter) return;
+      const r = await sendAllTuningToDevice(adapter);
+      if (!r.ok) {
+        showToast(this.toastRegion, { message: `Terapkan Semua gagal di ${r.failedAt}: ${r.error}`, tone: 'error' });
       } else {
-        showToast(this.toastRegion, { message: `Tuning diterapkan (kick=${kickPwm}, cruise=${cruisePwm}, turn=${turnMinPwm}-${turnMaxPwm}).`, tone: 'success' });
+        showToast(this.toastRegion, { message: `Semua parameter diterapkan (${r.params.cmPerSec} cm/s · PWM ${r.params.kickPwm}/${r.params.cruisePwm} · Halt ${r.params.stopCm} cm).`, tone: 'success' });
+      }
+    });
+
+    $('btn-hw-save-preset')?.addEventListener('click', async () => {
+      const p = readAllTuningParams();
+      saveLocalPreset(p);
+      document.querySelectorAll('[data-tuning-preset]').forEach((chip) => {
+        chip.setAttribute('aria-pressed', chip.dataset.tuningPreset === 'saved' ? 'true' : 'false');
+      });
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter) {
+        showToast(this.toastRegion, { message: 'Preset disimpan di browser (hubungkan MQTT untuk simpan ke Flash ESP32).', tone: 'info' });
+        return;
+      }
+      const applied = await sendAllTuningToDevice(adapter);
+      if (!applied.ok) {
+        showToast(this.toastRegion, { message: `Disimpan di browser, tetapi gagal kirim ${applied.failedAt}: ${applied.error}`, tone: 'error' });
+        return;
+      }
+      const saved = await adapter.sendCommand('SAVE_PRESET');
+      if (saved && !saved.ok) {
+        showToast(this.toastRegion, { message: `Disimpan di browser, gagal simpan Flash ESP32: ${saved.error}`, tone: 'error' });
+      } else {
+        showToast(this.toastRegion, { message: 'Preset tersimpan permanen di browser & Flash NVS ESP32.', tone: 'success' });
+      }
+    });
+
+    $('btn-hw-prepare-all')?.addEventListener('click', async () => {
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter || this._preparingAll) return;
+      this._preparingAll = true;
+      const btn = $('btn-hw-prepare-all');
+      const origText = btn ? btn.textContent : 'Siap Jalan';
+      const setStepText = (t) => { if (btn) btn.textContent = t; };
+      try {
+        if (btn) btn.disabled = true;
+        setStepText('1/4 Kalibrasi IMU…');
+        const startHeadingIdx = typeof this.getPlanContext === 'function' ? this.getPlanContext()?.startHeading : 2;
+        const headingMap = [0, 90, 180, -90];
+        const targetYawDeg = headingMap[startHeadingIdx] ?? 180;
+        const rImu = await adapter.sendCommand('CALIBRATE_IMU', { targetYawDeg });
+        if (rImu && !rImu.ok) {
+          showToast(this.toastRegion, { message: `Siap Jalan berhenti di Kalibrasi IMU: ${rImu.error}`, tone: 'error' });
+          return;
+        }
+
+        setStepText('2/4 Reset Encoder…');
+        const rEnc = await adapter.sendCommand('RESET_ENC');
+        if (rEnc && !rEnc.ok) {
+          showToast(this.toastRegion, { message: `Siap Jalan berhenti di Reset Encoder: ${rEnc.error}`, tone: 'error' });
+          return;
+        }
+        this._prevEncSample = null;
+        this._wheelVel = { vL: 0, vR: 0, vAvg: 0 };
+
+        setStepText('3/4 Terapkan Preset…');
+        const rTune = await sendAllTuningToDevice(adapter);
+        if (!rTune.ok) {
+          showToast(this.toastRegion, { message: `Siap Jalan berhenti di ${rTune.failedAt}: ${rTune.error}`, tone: 'error' });
+          return;
+        }
+        saveLocalPreset(rTune.params);
+
+        setStepText('4/4 Simpan NVS…');
+        const rSave = await adapter.sendCommand('SAVE_PRESET');
+        if (rSave && !rSave.ok) {
+          showToast(this.toastRegion, { message: `Kalibrasi & tuning selesai, tetapi gagal simpan NVS ESP32: ${rSave.error}`, tone: 'warning' });
+          return;
+        }
+
+        showToast(this.toastRegion, { message: 'Siap Jalan selesai: IMU terkalibrasi, Encoder 0, preset tersimpan di ESP32. Klik ARM → GO.', tone: 'success' });
+      } finally {
+        this._preparingAll = false;
+        if (btn) btn.textContent = origText;
+        this.#renderConnectionAndTelemetry();
       }
     });
 
@@ -1404,11 +1530,9 @@ export class HardwareWorkspaceController {
     $('btn-hw-clear-fault').disabled = !g.canClearFault;
     if ($('btn-hw-cal-imu')) $('btn-hw-cal-imu').disabled = !g.canCalibrateImu;
     if ($('btn-hw-reset-enc')) $('btn-hw-reset-enc').disabled = !g.canCalibrateImu;
-    if ($('btn-hw-set-speed')) $('btn-hw-set-speed').disabled = !g.canCalibrateImu;
-    if ($('btn-hw-set-tuning')) $('btn-hw-set-tuning').disabled = !g.canCalibrateImu;
-    if ($('btn-hw-set-obstacle-stop')) $('btn-hw-set-obstacle-stop').disabled = !g.canCalibrateImu;
-    if ($('btn-hw-set-backup-trigger')) $('btn-hw-set-backup-trigger').disabled = !g.canCalibrateImu;
-    if ($('btn-hw-set-backup-distance')) $('btn-hw-set-backup-distance').disabled = !g.canCalibrateImu;
+    if ($('btn-hw-prepare-all')) $('btn-hw-prepare-all').disabled = !g.canCalibrateImu || Boolean(this._preparingAll);
+    if ($('btn-hw-apply-all')) $('btn-hw-apply-all').disabled = !g.canCalibrateImu;
+    if ($('btn-hw-save-preset')) $('btn-hw-save-preset').disabled = ['MOVING', 'TURNING', 'BACKUP', 'MANUAL'].includes(g.robotState);
 
     for (const id of ['btn-wasd-w', 'btn-wasd-a', 'btn-wasd-s', 'btn-wasd-d', 'btn-wasd-stop']) {
       const el = $(id);

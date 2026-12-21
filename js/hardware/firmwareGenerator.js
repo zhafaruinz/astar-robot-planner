@@ -519,6 +519,7 @@ function generateEsp32MqttFirmware({ board, family, hwConfig, validation, planRe
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <ArduinoOTA.h>
+#include <Preferences.h>
 #include <math.h>
 #include <string.h>
 #include <time.h>
@@ -568,11 +569,11 @@ const int8_t  PIN_I2C_SCL = ${resolvePinMacro(board, p.imuScl)};
 // PPR must be calibrated at the wheel shaft (post-gearbox): CM_PER_TICK = (2 * pi * WHEEL_R_CM) / PPR.
 const float WHEEL_R_CM    = ${Number(params.rr).toFixed(2)}f;
 const float CM_PER_TICK   = (2.0f * 3.1415926f * WHEEL_R_CM) / ${params.ppr}.0f;
-const float STOP_OBS_CM   = ${safety.obstacleStopCm ?? 16}.0f;
+const float STOP_OBS_CM   = ${safety.obstacleStopCm ?? 10}.0f;
 float gStopObsCm = STOP_OBS_CM; // Hard halt during the final straight stage
 const float BACKUP_TRIGGER_CM_DEFAULT = ${safety.backupTriggerCm ?? 5}.0f;
 float gBackupTriggerCm = BACKUP_TRIGGER_CM_DEFAULT; // Live-tunable via MQTT SET_BACKUP_TRIGGER
-const float BACKUP_DISTANCE_CM_DEFAULT = ${safety.backupDistanceCm ?? 5}.0f;
+const float BACKUP_DISTANCE_CM_DEFAULT = ${safety.backupDistanceCm ?? 2}.0f;
 float gBackupTargetCm = BACKUP_DISTANCE_CM_DEFAULT; // Requested reverse travel before clearance may complete
 const float FRONT_TURN_CM = 14.0f;  // Primary front-wall trigger distance before turning (cm)
 const float OPEN_SIDE_CM  = 25.0f;  // Side ultrasonic opening threshold for turn-assist (cm)
@@ -597,19 +598,19 @@ const float WALL_MAX_CM = 42.0f;
 const float WALL_REPEL_CM = 16.0f;
 
 // --- PIVOT TURN CONTROL (Linear scaling + pulse-and-coast near target to prevent overshoot/wobble) ---
-const int16_t  KICK_PWM         = 100;   // Breakaway pulse PWM to overcome static deadband
+const int16_t  KICK_PWM         = 155;   // Breakaway pulse PWM to overcome static deadband
 const uint32_t KICK_MS          = 60UL;  // Breakaway pulse duration from standstill
-const int16_t  DRIVE_CRUISE_PWM = 85;    // Straight cruise PWM after kickstart (slow & safe)
-const float    STRAIGHT_CM_PER_SEC = 28.0f; // Default measured: 7 cm per 250 ms at PWM 85
+const int16_t  DRIVE_CRUISE_PWM = 115;   // Straight cruise PWM after kickstart
+const float    STRAIGHT_CM_PER_SEC = 23.0f; // Calibrated default straight scale (cm/s)
 float          gStraightCmPerSec   = STRAIGHT_CM_PER_SEC; // Live-tunable via MQTT SET_SPEED
-const float TURN_SCALE      = 0.50f;  // Linear turn PWM ratio relative to cruise PWM
+const float TURN_SCALE      = 0.60f;  // Linear turn PWM ratio relative to cruise PWM
 const float TURN_SLOW_DEG   = 22.0f;  // Enter pulse-and-coast braking zone below this error (deg)
 const float TURN_TOL_DEG    = 4.0f;   // Require a tighter final heading before advancing
 const float TURN_BRAKE_LOOKAHEAD_SEC = 0.10f; // Predict coast angle from measured yaw rate
 const float TURN_RATE_SETTLE_DPS = 8.0f;     // Heading must be nearly stationary before advancing
-const int16_t TURN_MIN_PWM  = 75;     // Sustaining PWM after breakaway
-const int16_t TURN_MAX_PWM  = 98;
-// Runtime motor & turn tuning (live-tunable via MQTT SET_TUNING without re-flashing)
+const int16_t TURN_MIN_PWM  = 115;    // Sustaining PWM after breakaway
+const int16_t TURN_MAX_PWM  = 120;
+// Runtime motor & turn tuning (live-tunable via MQTT SET_TUNING and persisted to ESP32 NVS via SAVE_PRESET)
 int16_t gKickPwm    = KICK_PWM;
 int16_t gCruisePwm  = DRIVE_CRUISE_PWM;
 float   gTurnScale  = TURN_SCALE;
@@ -1373,6 +1374,18 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     snprintf(tMsg, sizeof(tMsg), "kick=%d cruise=%d scale=%.2f turn=%d-%d", gKickPwm, gCruisePwm, gTurnScale, gTurnMinPwm, gTurnMaxPwm);
     Serial.println(tMsg);
     publishAck(cmdId, cmd, true, "TUNING_OK", tMsg);
+  } else if (strcmp(cmd, "SAVE_PRESET") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP || gState == NAV_MANUAL) {
+      publishAck(cmdId, cmd, false, "ROBOT_MOVING", "Stop robot before saving preset to NVS");
+      return;
+    }
+    if (savePresetToNvs()) {
+      Serial.println(F("[NVS] Preset saved permanently"));
+      publishAck(cmdId, cmd, true, "PRESET_SAVED", "Preset saved permanently to ESP32 Flash");
+      publishEvent("PRESET_SAVED", "Tuning preset stored in ESP32 NVS");
+    } else {
+      publishAck(cmdId, cmd, false, "NVS_ERROR", "Failed to open ESP32 NVS namespace");
+    }
   } else if (strcmp(cmd, "QUEUE_POSE_CORRECTION") == 0) {
     if (gState != NAV_TURNING) {
       publishAck(cmdId, cmd, false, "NOT_TURNING", "Pose correction is accepted only during a navigation pivot");
@@ -1635,8 +1648,52 @@ void pollLocalSerialEstop() {
   }
 }
 
+Preferences gPrefs;
+
+void loadSavedPreset() {
+  if (!gPrefs.begin("astar_cfg", true)) return;
+  if (gPrefs.getUChar("ver", 0) == 1) {
+    float spd  = gPrefs.getFloat("spd", STRAIGHT_CM_PER_SEC);
+    float halt = gPrefs.getFloat("halt", STOP_OBS_CM);
+    float trig = gPrefs.getFloat("trig", BACKUP_TRIGGER_CM_DEFAULT);
+    float bdst = gPrefs.getFloat("bdst", BACKUP_DISTANCE_CM_DEFAULT);
+    int16_t k  = (int16_t)gPrefs.getShort("kick", KICK_PWM);
+    int16_t cr = (int16_t)gPrefs.getShort("crse", DRIVE_CRUISE_PWM);
+    float tsc  = gPrefs.getFloat("tsc", TURN_SCALE);
+    int16_t tn = (int16_t)gPrefs.getShort("tmin", TURN_MIN_PWM);
+    int16_t tx = (int16_t)gPrefs.getShort("tmax", TURN_MAX_PWM);
+    if (isfinite(spd) && spd >= 5.0f && spd <= 120.0f) gStraightCmPerSec = spd;
+    if (isfinite(halt) && halt >= 1.0f && halt <= 50.0f) gStopObsCm = halt;
+    if (isfinite(trig) && trig >= 1.0f && trig <= 30.0f) gBackupTriggerCm = trig;
+    if (isfinite(bdst) && bdst >= 2.0f && bdst <= 18.0f) gBackupTargetCm = bdst;
+    if (k >= 0 && k <= 255) gKickPwm = k;
+    if (cr >= 0 && cr <= 255) gCruisePwm = cr;
+    if (isfinite(tsc) && tsc >= 0.1f && tsc <= 1.5f) gTurnScale = tsc;
+    if (tn >= 0 && tn <= 255 && tx >= tn && tx <= 255) { gTurnMinPwm = tn; gTurnMaxPwm = tx; }
+    Serial.println(F("[NVS] Loaded saved preset from Flash"));
+  }
+  gPrefs.end();
+}
+
+bool savePresetToNvs() {
+  if (!gPrefs.begin("astar_cfg", false)) return false;
+  gPrefs.putUChar("ver", 1);
+  gPrefs.putFloat("spd", gStraightCmPerSec);
+  gPrefs.putFloat("halt", gStopObsCm);
+  gPrefs.putFloat("trig", gBackupTriggerCm);
+  gPrefs.putFloat("bdst", gBackupTargetCm);
+  gPrefs.putShort("kick", gKickPwm);
+  gPrefs.putShort("crse", gCruisePwm);
+  gPrefs.putFloat("tsc", gTurnScale);
+  gPrefs.putShort("tmin", gTurnMinPwm);
+  gPrefs.putShort("tmax", gTurnMaxPwm);
+  gPrefs.end();
+  return true;
+}
+
 void setup() {
   Serial.begin(BAUD_RATE);
+  loadSavedPreset();
 #if ACTIVE_DRIVER_MODE == DRIVER_MODE_PWM_DIR
   hal::initPwmPin(PIN_ML_PWM, 1000); hal::initDigitalOut(PIN_ML_IN1); hal::initDigitalOut(PIN_ML_IN2);
   hal::initPwmPin(PIN_MR_PWM, 1000); hal::initDigitalOut(PIN_MR_IN1); hal::initDigitalOut(PIN_MR_IN2);

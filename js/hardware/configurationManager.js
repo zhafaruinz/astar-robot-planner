@@ -39,9 +39,9 @@ export function createDefaultHardwareConfig(boardId = 'arduino-nano-atmega328p')
       armRequired: true,
       motorsDisabledOnBoot: true,
       commTimeoutMs: 2500,
-      obstacleStopCm: 16,
+      obstacleStopCm: 10,
       backupTriggerCm: 5,
-      backupDistanceCm: 5,
+      backupDistanceCm: 2,
       maxPwm: 200,
       minPwm: 90,
       baudRate: 115200

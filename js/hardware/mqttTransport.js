@@ -866,9 +866,12 @@ export class MockMqttTransport extends BaseTransportAdapter {
       yawDeg: startYaw,
       leftCm: 38.0,
       frontCm: 46.0,
-      obstacleStopCm: 16.0,
+      obstacleStopCm: 10.0,
       obstacleBackupTriggerCm: 5.0,
-      obstacleBackupDistanceCm: 5.0,
+      obstacleBackupDistanceCm: 2.0,
+      straightCmPerSec: 23.0,
+      tuning: { kickPwm: 155, cruisePwm: 115, turnScale: 0.6, turnMinPwm: 115, turnMaxPwm: 120 },
+      savedPreset: null,
       backupDistanceCm: 0.0,
       stageIndex: 0,
       stageCount: 0,
@@ -1125,6 +1128,19 @@ export class MockMqttTransport extends BaseTransportAdapter {
       };
       const t = d.tuning;
       return { ok: true, ack: this.#emitAck(cmdId, cmd, true, 'TUNING_OK', `kick=${t.kickPwm} cruise=${t.cruisePwm} scale=${t.turnScale} turn=${t.turnMinPwm}-${t.turnMaxPwm}`) };
+    }
+    if (cmd === 'SAVE_PRESET') {
+      if (d.navState === 'MOVING' || d.navState === 'TURNING' || d.navState === 'BACKUP' || d.navState === 'MANUAL') {
+        return { ok: false, error: 'ROBOT_MOVING', ack: this.#emitAck(cmdId, cmd, false, 'ROBOT_MOVING', 'Stop robot before saving preset to NVS.') };
+      }
+      d.savedPreset = {
+        straightCmPerSec: d.straightCmPerSec,
+        obstacleStopCm: d.obstacleStopCm,
+        obstacleBackupTriggerCm: d.obstacleBackupTriggerCm,
+        obstacleBackupDistanceCm: d.obstacleBackupDistanceCm,
+        ...(d.tuning || {})
+      };
+      return { ok: true, ack: this.#emitAck(cmdId, cmd, true, 'PRESET_SAVED', 'Active tuning preset saved permanently to NVS.') };
     }
     if (cmd === 'QUEUE_POSE_CORRECTION') {
       if (d.navState !== 'TURNING') {

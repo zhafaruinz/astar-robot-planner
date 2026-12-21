@@ -6,9 +6,9 @@
   "description": "Web-based robotics engineering workstation for A* path planning, differential-drive simulation, multi-MCU hardware integration, and engineering reporting.",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node tests/planning/path-and-trajectory.test.mjs && node tests/simulation/differential-drive.test.mjs && node tests/hardware/hardware-and-protocol.test.mjs && node tests/hardware/mqtt-transport-and-protocol.test.mjs && node tests/data/projects-and-reports.test.mjs",
+    "test": "node tests/planning/path-and-trajectory.test.mjs && node tests/simulation/differential-drive.test.mjs && node tests/simulation/front-wall-localizer.test.mjs && node tests/hardware/hardware-and-protocol.test.mjs && node tests/hardware/mqtt-transport-and-protocol.test.mjs && node tests/data/projects-and-reports.test.mjs",
     "test:planning": "node tests/planning/path-and-trajectory.test.mjs",
-    "test:simulation": "node tests/simulation/differential-drive.test.mjs",
+    "test:simulation": "node tests/simulation/differential-drive.test.mjs && node tests/simulation/front-wall-localizer.test.mjs",
     "test:hardware": "node tests/hardware/hardware-and-protocol.test.mjs",
     "test:mqtt": "node tests/hardware/mqtt-transport-and-protocol.test.mjs",
     "test:data": "node tests/data/projects-and-reports.test.mjs",

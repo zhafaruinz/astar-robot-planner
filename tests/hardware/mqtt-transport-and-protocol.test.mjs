@@ -87,6 +87,16 @@ await test('2. Command serialization, QoS rules, and no-retain enforcement on /c
   assert.throws(() => createCommandEnvelope({ cmd: 'FLY_AWAY', seq: 1 }));
   assert.throws(() => createCommandEnvelope({ cmd: 'ARM', seq: 0 }));
   assert.throws(() => createCommandEnvelope({ cmd: 'MISSION_BEGIN', seq: 1, args: {} }));
+  const correctionEnvelope = createCommandEnvelope({ cmd: 'QUEUE_POSE_CORRECTION', seq: 2, args: { dxCm: -3, dyCm: 0 } });
+  assert.equal(correctionEnvelope.cmd, 'QUEUE_POSE_CORRECTION');
+  const obstacleStopEnvelope = createCommandEnvelope({ cmd: 'SET_OBSTACLE_STOP', seq: 3, args: { stopCm: 24 } });
+  assert.equal(obstacleStopEnvelope.args.stopCm, 24);
+  const closeHaltEnvelope = createCommandEnvelope({ cmd: 'SET_OBSTACLE_STOP', seq: 4, args: { stopCm: 2.5 } });
+  assert.equal(closeHaltEnvelope.args.stopCm, 2.5);
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_OBSTACLE_STOP', seq: 8, args: { stopCm: 0.5 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_OBSTACLE_STOP', seq: 5, args: { stopCm: 51 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'QUEUE_POSE_CORRECTION', seq: 6, args: { dxCm: 9, dyCm: 0 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'QUEUE_POSE_CORRECTION', seq: 7, args: { dxCm: 0, dyCm: 0 } }));
 
   const cmdOpts = getPublishOptionsForTopic('cmd');
   assert.equal(cmdOpts.qos, 1);
@@ -136,12 +146,20 @@ await test('3. Incoming command validation: malformed, sequence, duplicate, expi
 await test('4. Telemetry parsing, ACK parsing, and stale retained status detection', () => {
   const tel = parseMqttTelemetry(JSON.stringify({
     v: '1.0', tMs: 500, mcu: 'ESP32', board: 'esp32-devkit', fwVersion: '4.1.0-MQTT',
-    xCm: 109.0, yCm: 15.0, yawDeg: 180.0, frontCm: 42.3, lPwm: 0, rPwm: 0,
+    xCm: 109.0, yCm: 15.0, yawDeg: 180.0, frontCm: 42.3, obstacleStopCm: 24,
+    obstacleBackupTriggerCm: 5, obstacleBackupDistanceCm: 6.5, backupDistanceCm: 4.5, stageIndex: 3, stageCount: 5, postBackupProbe: true, lPwm: 0, rPwm: 0,
     encLeftTicks: 120, encRightTicks: 118, imuOk: true, navState: 'DISARMED', armed: false, fault: 'NONE'
   }));
   assert.equal(tel.ok, true);
   assert.equal(tel.telemetry.dataSource, 'mqtt_hardware');
   assert.equal(tel.telemetry.encLeftTicks, 120);
+  assert.equal(tel.telemetry.obstacleStopCm, 24);
+  assert.equal(tel.telemetry.obstacleBackupTriggerCm, 5);
+  assert.equal(tel.telemetry.obstacleBackupDistanceCm, 6.5);
+  assert.equal(tel.telemetry.backupDistanceCm, 4.5);
+  assert.equal(tel.telemetry.stageIndex, 3);
+  assert.equal(tel.telemetry.stageCount, 5);
+  assert.equal(tel.telemetry.postBackupProbe, true);
 
   const ack = parseMqttAck(JSON.stringify({ v: '1.0', cmdId: 'cmd-1-aa', cmd: 'PING', ok: true, code: 'PONG' }));
   assert.equal(ack.ok, true);
@@ -175,6 +193,40 @@ await test('5. Mock MQTT transport: lifecycle, ACK, duplicate/expired rejection,
   assert.equal(ping.ack.cmdId, ping.cmdId);
   assert.equal(ping.ack.code, 'PONG');
 
+  // Front ultrasonic halt distance is live-tunable while stationary and range-limited.
+  const obstacleStop = await mock.sendCommand('SET_OBSTACLE_STOP', { stopCm: 24 });
+  assert.equal(obstacleStop.ok, true);
+  assert.equal(obstacleStop.ack.code, 'OBSTACLE_STOP_OK');
+  assert.equal(mock.device.obstacleStopCm, 24);
+  assert.equal(events.filter((e) => e.type === 'rx' && e.parsed?.type === 'telemetry').at(-1).parsed.obstacleStopCm, 24);
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_OBSTACLE_STOP', seq: 99, args: { stopCm: 51 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_OBSTACLE_STOP', seq: 98, args: { stopCm: 2.25 } }));
+  const lowHalt = await mock.sendCommand('SET_OBSTACLE_STOP', { stopCm: 2.5 });
+  assert.equal(lowHalt.ok, true);
+  assert.equal(mock.device.obstacleStopCm, 2.5);
+
+  // Reverse trigger is a separate live-tunable value and is reported independently.
+  const backupTrigger = await mock.sendCommand('SET_BACKUP_TRIGGER', { backupCm: 5 });
+  assert.equal(backupTrigger.ok, true);
+  assert.equal(backupTrigger.ack.code, 'BACKUP_TRIGGER_OK');
+  assert.equal(mock.device.obstacleBackupTriggerCm, 5);
+  assert.equal(events.filter((e) => e.type === 'rx' && e.parsed?.type === 'telemetry').at(-1).parsed.obstacleBackupTriggerCm, 5);
+  const lowBackup = await mock.sendCommand('SET_BACKUP_TRIGGER', { backupCm: 1.5 });
+  assert.equal(lowBackup.ok, true);
+  assert.equal(mock.device.obstacleBackupTriggerCm, 1.5);
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_BACKUP_TRIGGER', seq: 100, args: { backupCm: 0.5 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_BACKUP_TRIGGER', seq: 99, args: { backupCm: 1.25 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_BACKUP_TRIGGER', seq: 101, args: { backupCm: 31 } }));
+
+  const backupDistance = await mock.sendCommand('SET_BACKUP_DISTANCE', { distanceCm: 7.5 });
+  assert.equal(backupDistance.ok, true);
+  assert.equal(backupDistance.ack.code, 'BACKUP_DISTANCE_OK');
+  assert.equal(mock.device.obstacleBackupDistanceCm, 7.5);
+  assert.equal(events.filter((e) => e.type === 'rx' && e.parsed?.type === 'telemetry').at(-1).parsed.obstacleBackupDistanceCm, 7.5);
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_BACKUP_DISTANCE', seq: 102, args: { distanceCm: 1.5 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_BACKUP_DISTANCE', seq: 103, args: { distanceCm: 19 } }));
+  assert.throws(() => createCommandEnvelope({ cmd: 'SET_BACKUP_DISTANCE', seq: 104, args: { distanceCm: 2.25 } }));
+
   // Duplicate cmdId rejected
   const dup = await mock.sendCommand('PING', {}, { cmdId: ping.cmdId });
   assert.equal(dup.ok, false);
@@ -198,6 +250,21 @@ await test('5. Mock MQTT transport: lifecycle, ACK, duplicate/expired rejection,
   assert.equal(mock.device.lPwm, 180);
   assert.equal(mock.device.rPwm, 180);
   assert.equal((await mock.sendCommand('GO')).ok, true);
+  const obstacleStopWhileMoving = await mock.sendCommand('SET_OBSTACLE_STOP', { stopCm: 30 });
+  assert.equal(obstacleStopWhileMoving.ok, false);
+  assert.equal(obstacleStopWhileMoving.ack.code, 'ROBOT_MOVING');
+  const correctionWhileMoving = await mock.sendCommand('QUEUE_POSE_CORRECTION', { dxCm: -3, dyCm: 0 });
+  assert.equal(correctionWhileMoving.ok, false);
+  assert.equal(correctionWhileMoving.ack.code, 'NOT_TURNING');
+  mock.device.navState = 'TURNING';
+  const queuedCorrection = await mock.sendCommand('QUEUE_POSE_CORRECTION', { dxCm: -3, dyCm: 0 });
+  assert.equal(queuedCorrection.ok, true);
+  assert.equal(queuedCorrection.ack.code, 'CORRECTION_QUEUED');
+  assert.deepEqual(mock.device.pendingPoseCorrection, { dxCm: -3, dyCm: 0 });
+  const duplicateCorrection = await mock.sendCommand('QUEUE_POSE_CORRECTION', { dxCm: -2, dyCm: 0 });
+  assert.equal(duplicateCorrection.ok, false);
+  assert.equal(duplicateCorrection.ack.code, 'CORRECTION_PENDING');
+  mock.device.navState = 'MOVING';
   const overwriteBlocked = await mock.transferMission({ waypoints: planResult.wp, startPose: { x: 109, y: 15, yawDeg: 180 } });
   assert.equal(overwriteBlocked.ok, false);
 
@@ -333,6 +400,52 @@ await test('7. ESP32-only MQTT compatibility, AVR blocking, and TLS CA firmware 
   assert.ok(espGen.code.includes('#include <PubSubClient.h>'));
   assert.ok(espGen.code.includes('setCACert(ASTAR_EMQX_CA_CERT)'));
   assert.ok(espGen.code.includes('nowMs >= gLastHostMs'), 'Must guard uint32 underflow on host timeout');
+  assert.ok(espGen.code.includes('QUEUE_POSE_CORRECTION'), 'Generated firmware must accept bounded wall-reference corrections');
+  assert.ok(espGen.code.includes('if (gPoseCorrectionPending)'), 'Generated firmware must apply queued corrections at the turn boundary');
+  assert.ok(espGen.code.includes('BACKUP_STOP_MS'), 'Generated firmware must stop and settle before obstacle reverse');
+  assert.ok(espGen.code.includes('gBackupDistanceCm >= BACKUP_MIN_DISTANCE_CM'), 'Reverse must cover a minimum measured travel distance before resuming');
+  assert.ok(espGen.code.includes('gBackupDistanceCm >= gBackupTargetCm'), 'Reverse must meet the configurable target distance before resuming');
+  assert.ok(espGen.code.includes('BACKUP_DISTANCE_CM_DEFAULT = 5.0f'), 'Generated firmware must initialize the reverse travel target from configuration');
+  assert.ok(espGen.code.includes('obstacleBackupDistanceCm') && espGen.code.includes('backupDistanceCm'), 'Telemetry must report reverse target and estimated distance progress');
+  assert.ok(espGen.code.includes('SET_BACKUP_DISTANCE'), 'Generated firmware must accept live reverse-distance updates');
+  assert.ok(espGen.code.includes('char tel[1024]'), 'Generated firmware telemetry buffer must accommodate expanded JSON');
+  assert.ok(espGen.code.includes('if (telLen > 0 && (size_t)telLen < sizeof(tel))'), 'Generated firmware must never publish truncated telemetry JSON');
+  assert.ok(espGen.code.includes('gBackupClearHits >= BACKUP_CLEAR_HITS_REQUIRED'), 'Reverse must require multiple front clearance samples');
+  assert.ok(espGen.code.includes('gFrontRange.rawCm >= BACKUP_CLEAR_CM'), 'Backup must finish only while the latest raw front echo confirms clearance');
+  assert.ok(espGen.code.includes('if (gFrontRange.rawCm <= gStopObsCm)'), 'Emergency obstacle detection must use the latest raw front echo and live threshold');
+  assert.ok(espGen.code.includes('gState == NAV_MOVING && (gWpIdx + 1) < gNumWaypoints && gFrontHaltPending'), 'A halted stage must hold at zero PWM while waiting for turn clearance');
+  assert.ok(espGen.code.includes('float gStopObsCm = STOP_OBS_CM'), 'Generated ESP32 firmware must initialize the live threshold from the configured default');
+  assert.ok(espGen.code.includes('SET_OBSTACLE_STOP'), 'Generated ESP32 firmware must accept live ultrasonic halt-distance updates');
+  assert.ok(espGen.code.includes('gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP || gState == NAV_MANUAL'), 'Generated firmware must reject threshold changes while moving or backing up');
+  assert.ok(espGen.code.includes('stopCm < 1.0f || stopCm > 50.0f'), 'Generated firmware must allow halt settings below 5 cm while retaining a 1 cm lower bound');
+  assert.ok(espGen.code.includes('backupCm < 1.0f || backupCm > 30.0f'), 'Generated firmware must allow reverse-trigger settings below 5 cm');
+  assert.ok(espGen.code.includes('fabsf(distanceCm * 2.0f - roundf(distanceCm * 2.0f))'), 'Generated firmware must enforce half-centimetre reverse-distance increments');
+  assert.ok(espGen.code.includes('if (gUsSlot == 0 || gUsSlot == 2)'), 'Front ultrasonic sensor must receive twice the scan priority of each side sensor');
+  assert.ok(espGen.code.includes('gUsSlot = (gUsSlot + 1U) % 4U'), 'Triple ultrasonic schedule must use a four-slot front-priority cycle');
+  assert.ok(espGen.code.includes('gObsHits = 5'), 'A single valid front reading inside the safety envelope must trigger immediate obstacle protection');
+  assert.ok(espGen.code.includes('gFrontRange.rawCm <= FRONT_TURN_CM'), 'Front turn trigger must use the latest raw range');
+  assert.ok(espGen.code.includes('BACKUP_CLEAR_CM = 12.0f'), 'Clearance threshold must be reachable within the reverse-distance allowance');
+  assert.ok(espGen.code.includes('BACKUP_MAX_DISTANCE_CM = 18.0f'), 'Reverse distance allowance must exceed the clearance threshold');
+  assert.ok(espGen.code.includes('ULTRASONIC_MIN_CM = 0.5f'), 'Very close ultrasonic returns must remain valid for emergency detection');
+  assert.ok(espGen.code.includes('ultrasonicFresh(gFrontRange.valid, gFrontRange.sampleCount, gFrontRange.lastReadMs, nowMs)'), 'Front clearance must come from a fresh valid ping');
+  assert.ok(espGen.code.includes('recordUltrasonicSample'), 'Generated firmware must validate and filter ultrasonic samples');
+  assert.ok(espGen.code.includes('medianOfThree'), 'Ultrasonic filtering must reject isolated range spikes');
+  assert.ok(espGen.code.includes('valid = measuredCm >= ULTRASONIC_MIN_CM'), 'Missing/out-of-range echoes must be marked invalid');
+  assert.ok(espGen.code.includes('gBackupDistanceCm += ds'), 'Reverse odometry must integrate commanded reverse travel');
+  assert.ok(espGen.code.includes('gFrontHaltPending = true;'), 'The halt threshold must latch the end of forward travel before any reverse recovery');
+  assert.ok(espGen.code.includes('publishEvent(\"FRONT_HALT_BACKUP\"'), 'Reverse recovery may only begin from a halted stage when the planned turn is blocked');
+  assert.ok(espGen.code.includes('BACKUP_MAX_DISTANCE_CM'), 'Reverse travel must have a hard distance limit');
+  assert.ok(espGen.code.includes('BACKUP_KICK_MS'), 'Reverse must use a short breakaway pulse before cruising');
+  assert.ok(espGen.code.includes('wallSteeringCorrection(nowMs) * -0.65f'), 'Reverse must use side sensors for gentle steering correction');
+  assert.ok(espGen.code.includes('ultrasonicFresh(gLeftRange.valid, gLeftRange.sampleCount, gLeftRange.lastReadMs, nowMs)'), 'Left side readings must be freshness-checked');
+  assert.ok(espGen.code.includes('ultrasonicFresh(gRightRange.valid, gRightRange.sampleCount, gRightRange.lastReadMs, nowMs)'), 'Right side readings must be freshness-checked');
+  assert.ok(espGen.code.includes('BACKUP_STOP_MS + BACKUP_MAX_MS'), 'Generated firmware must enforce a bounded reverse window');
+  assert.ok(espGen.code.includes('gMoveDistanceCm'), 'Generated time-based odometry must account for commanded-speed distance');
+  assert.ok(espGen.code.includes('FINAL_BRAKE_DISTANCE_CM'), 'Generated firmware must ramp down before each waypoint and the final goal');
+  assert.ok(espGen.code.includes('TURN_BRAKE_LOOKAHEAD_SEC'), 'Generated firmware must predict coast angle from measured yaw rate');
+  assert.ok(espGen.code.includes('predictedErr = wrapDeg(err - gYawRateDps * TURN_BRAKE_LOOKAHEAD_SEC)'), 'Turn control must brake using predicted heading rather than raw yaw error');
+  assert.ok(espGen.code.includes('TURN_RATE_SETTLE_DPS'), 'Generated firmware must wait for angular velocity to settle before advancing');
+  assert.ok(espGen.code.includes('gOdoPrevL = hal::readAtomicInt32(&gTicksL)'), 'Pose correction must reset encoder integration baselines');
   assert.ok(!espGen.code.includes('setInsecure('), 'Production firmware must NEVER call setInsecure()');
 
   // Serial transport still conforms to common transport contract

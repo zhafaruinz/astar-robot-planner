@@ -24,6 +24,7 @@ import { buildSearchSnapshot, findPath } from './core/astar.js';
 import { analyzeTrajectory } from './core/kinematics.js';
 import { generateTrajectory } from './core/trajectory.js';
 import { estimatePoseFromUltrasonic } from './sim/ultrasonicLocalizer.js';
+import { estimateFrontWallCorrection } from './sim/frontWallLocalizer.js';
 import { computePathMetrics, parseSerialLog } from './core/logParser.js';
 import { downloadTextFile, generateTextReport } from './export/reportGenerator.js';
 import { ArenaCanvasRenderer } from './ui/canvasRenderer.js';
@@ -60,6 +61,9 @@ const state = {
   paramErrors: {},
   planResult: null,
   trajectory: null,
+  liveNavState: '',
+  liveWallCorrectionCandidate: null,
+  liveCorrectionTurnKey: '',
   statusMsg: '',
   statusOk: true,
   parsedLog: { points: [], records: [], validLines: 0, ignoredLines: 0 },
@@ -1299,6 +1303,27 @@ function init() {
           leftDeg: Number.isFinite(Number(sCfg?.ultrasonicLeftDeg)) ? Number(sCfg.ultrasonicLeftDeg) : 40,
           rightDeg: Number.isFinite(Number(sCfg?.ultrasonicRightDeg)) ? Number(sCfg.ultrasonicRightDeg) : -40
         };
+        const prevNavState = state.liveNavState;
+        const nextNavState = String(nextPose.navState || '').toUpperCase();
+        if ((prevNavState === 'MOVING' || prevNavState === 'BACKUP') && nextNavState === 'TURNING') {
+          const candidate = state.liveWallCorrectionCandidate;
+          const turnKey = `${tel.missionId || 'mission'}:${tel.tMs ?? Date.now()}`;
+          if (candidate?.ok && Date.now() - candidate.computedAt <= 1200 && state.liveCorrectionTurnKey !== turnKey) {
+            state.liveCorrectionTurnKey = turnKey;
+            const correctionRequest = hwWorkspace?.sendPoseCorrection(candidate.dxCm, candidate.dyCm);
+            correctionRequest?.then((res) => {
+              if (!res?.ok) {
+                const loc = $('wasd-loc-text');
+                if (loc) loc.textContent = `WALL REF: correction not queued (${res?.error || 'transport unavailable'})`;
+              }
+            })?.catch((err) => {
+              const loc = $('wasd-loc-text');
+              if (loc) loc.textContent = `WALL REF: correction failed (${err.message})`;
+            });
+          }
+          state.liveWallCorrectionCandidate = null;
+        }
+        state.liveNavState = nextNavState;
         const prev = state.liveHardwarePose;
         const dChanged = (a, b) => (a === null) !== (b === null) || (a !== null && Math.abs(a - b) >= 0.5);
         livePoseChanged = !prev ||
@@ -1320,6 +1345,18 @@ function init() {
           stepCm: 2
         });
         state.localizedPose = est.ok ? est : null;
+        if (nextNavState === 'MOVING' && tel.dataSource === 'mqtt_hardware') {
+          const wallCorrection = estimateFrontWallCorrection({
+            pose: { ...nextPose, xCm: tel.xCm, yCm: tel.yCm },
+            wall: state.wall,
+            N: state.N,
+            cell: state.cell,
+            params: state.params
+          });
+          state.liveWallCorrectionCandidate = wallCorrection.ok
+            ? { ...wallCorrection, computedAt: Date.now() }
+            : null;
+        }
         const locTxt = $('wasd-loc-text');
         if (locTxt) {
           if (est.ok) {
@@ -1353,6 +1390,8 @@ function init() {
           poseTxt.textContent = `(${nextPose.xCm.toFixed(1)}, ${nextPose.yCm.toFixed(1)}) cm · ${nextPose.yawDeg.toFixed(0)}° · L:${lStr} F:${fStr} R:${rStr} cm`;
         }
       } else if (state.liveHardwarePose) {
+        state.liveNavState = '';
+        state.liveWallCorrectionCandidate = null;
         state.liveHardwarePose = null;
         state.localizedPose = null;
         const poseTxt = $('wasd-live-pose-text');
@@ -1376,6 +1415,9 @@ function init() {
     },
     onGoStarted: () => {
       state.liveTrail = [];
+      state.liveNavState = 'MOVING';
+      state.liveWallCorrectionCandidate = null;
+      state.liveCorrectionTurnKey = '';
       if (state.liveHardwarePose) {
         state.liveTrail.push([state.liveHardwarePose.xCm, state.liveHardwarePose.yCm]);
       }

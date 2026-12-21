@@ -373,7 +373,21 @@ await test('16. Physical robot profile: ESP32 DevKit + L293D + 3x HC-SR04 round-
   assert.ok(gen.code.includes('#define SINGLE_ENCODER_RIGHT 1'));
   assert.ok(gen.code.includes('PIN_US_L_TRIG = 16'));
   assert.ok(gen.code.includes('PIN_US_R_ECHO = 4'));
-  assert.ok(gen.code.includes('\\"leftCm\\":%.1f,\\"frontCm\\":%.1f,\\"rightCm\\":%.1f'));
+  assert.ok(gen.code.includes('obstacleStopCm'), 'Generated MQTT telemetry must report the live obstacle halt threshold');
+  assert.ok(gen.code.includes('SET_BACKUP_TRIGGER'), 'Generated MQTT firmware must accept the independent reverse trigger setting');
+  assert.ok(gen.code.includes('SET_BACKUP_DISTANCE'), 'Generated MQTT firmware must accept a live reverse travel target');
+  assert.ok(gen.code.includes('gBackupTargetCm'), 'Generated firmware must enforce the configured reverse travel target');
+  assert.ok(gen.code.includes('gBackupTriggerCm'), 'Generated firmware must keep the reverse trigger separate from the halt threshold');
+  assert.ok(gen.code.includes('gStageIndex') && gen.code.includes('stageIndex') && gen.code.includes('stageCount'), 'Generated firmware must track and report sequential mission stages');
+  assert.ok(gen.code.includes('gFrontRange.rawCm <= gStopObsCm'), 'The configured halt distance must end an intermediate forward stage');
+  assert.ok(gen.code.includes('publishEvent("FRONT_HALT_TURN"'), 'The firmware must announce that the halt threshold handed control to the planned turn');
+  assert.ok(gen.code.includes('gStageAdvancePending = true;') && gen.code.includes('beginWp(gWpIdx);'), 'A halt-triggered stage transition must begin the next planned turn and defer stage advancement until it settles');
+  assert.ok(!gen.code.includes('publishEvent("FRONT_WALL_BACKUP"'), 'The reverse trigger must not pre-empt an intermediate stage halt');
+  assert.ok(gen.code.includes('POST_BACKUP_PROBE_CM = 2.5f'), 'A reverse recovery must be followed by a short forward probe');
+  assert.ok(gen.code.includes('gPostBackupProbe = true'), 'Reverse clearance must preserve the current stage and enter recheck mode');
+  assert.ok(gen.code.includes('publishEvent("BACKUP_RECHECK"'), 'The firmware must announce front-distance rechecking after reverse');
+  assert.ok(gen.code.includes('publishEvent("POST_BACKUP_PROBE"'), 'The firmware must announce the monitored forward probe');
+  assert.ok(gen.code.includes('postBackupProbe\\\":%s'), 'Telemetry must expose the post-backup probe state');
 });
 
 console.log(`ALL ${results.length} HARDWARE & SERIAL PROTOCOL TESTS PASSED:`);

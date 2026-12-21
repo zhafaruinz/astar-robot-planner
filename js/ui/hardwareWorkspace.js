@@ -451,6 +451,73 @@ export class HardwareWorkspaceController {
       }
     });
 
+    $('hw-obstacle-stop-cm')?.addEventListener('input', (event) => { event.currentTarget.dataset.userEdited = 'true'; });
+    $('hw-backup-trigger-cm')?.addEventListener('input', (event) => { event.currentTarget.dataset.userEdited = 'true'; });
+    $('hw-backup-distance-cm')?.addEventListener('input', (event) => { event.currentTarget.dataset.userEdited = 'true'; });
+
+    $('btn-hw-set-obstacle-stop')?.addEventListener('click', async () => {
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter) return;
+      const el = $('hw-obstacle-stop-cm');
+      const raw = el && el.value !== '' ? Number(el.value) : NaN;
+      if (!Number.isFinite(raw) || raw < 1 || raw > 50 || Math.abs(raw * 2 - Math.round(raw * 2)) > 1e-6) {
+        showToast(this.toastRegion, { message: 'Jarak halt harus berada dalam rentang 1–50 cm.', tone: 'error' });
+        return;
+      }
+      const stopCm = Number(raw.toFixed(1));
+      if (el) el.value = String(stopCm);
+      const res = await adapter.sendCommand('SET_OBSTACLE_STOP', { stopCm });
+      if (res && !res.ok) {
+        showToast(this.toastRegion, { message: `Pengaturan jarak halt gagal: ${res.error}`, tone: 'error' });
+      } else {
+        if (el) delete el.dataset.userEdited;
+        this._lastDeviceObstacleStopCm = stopCm;
+        showToast(this.toastRegion, { message: `Jarak halt ultrasonik depan diterapkan: ${stopCm} cm.`, tone: 'success' });
+      }
+    });
+
+    $('btn-hw-set-backup-trigger')?.addEventListener('click', async () => {
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter) return;
+      const el = $('hw-backup-trigger-cm');
+      const raw = el && el.value !== '' ? Number(el.value) : NaN;
+      if (!Number.isFinite(raw) || raw < 1 || raw > 30 || Math.abs(raw * 2 - Math.round(raw * 2)) > 1e-6) {
+        showToast(this.toastRegion, { message: 'Jarak pemicu reverse harus berada dalam rentang 1–30 cm.', tone: 'error' });
+        return;
+      }
+      const backupCm = Number(raw.toFixed(1));
+      if (el) el.value = String(backupCm);
+      const res = await adapter.sendCommand('SET_BACKUP_TRIGGER', { backupCm });
+      if (res && !res.ok) {
+        showToast(this.toastRegion, { message: `Pengaturan jarak reverse gagal: ${res.error}`, tone: 'error' });
+      } else {
+        if (el) delete el.dataset.userEdited;
+        this._lastDeviceBackupTriggerCm = backupCm;
+        showToast(this.toastRegion, { message: `Reverse akan dimulai saat sensor depan membaca ${backupCm} cm atau kurang.`, tone: 'success' });
+      }
+    });
+
+    $('btn-hw-set-backup-distance')?.addEventListener('click', async () => {
+      const adapter = this.#getActiveMqttAdapter();
+      if (!adapter) return;
+      const el = $('hw-backup-distance-cm');
+      const raw = el && el.value !== '' ? Number(el.value) : NaN;
+      if (!Number.isFinite(raw) || raw < 2 || raw > 18 || Math.abs(raw * 2 - Math.round(raw * 2)) > 1e-6) {
+        showToast(this.toastRegion, { message: 'Target jarak mundur harus berada dalam rentang 2–18 cm.', tone: 'error' });
+        return;
+      }
+      const distanceCm = Number(raw.toFixed(1));
+      if (el) el.value = String(distanceCm);
+      const res = await adapter.sendCommand('SET_BACKUP_DISTANCE', { distanceCm });
+      if (res && !res.ok) {
+        showToast(this.toastRegion, { message: `Pengaturan jarak mundur gagal: ${res.error}`, tone: 'error' });
+      } else {
+        if (el) delete el.dataset.userEdited;
+        this._lastDeviceBackupDistanceCm = distanceCm;
+        showToast(this.toastRegion, { message: `Target jarak mundur diterapkan: ${distanceCm} cm; clearance sensor tetap menjadi syarat keselamatan.`, tone: 'success' });
+      }
+    });
+
     $('btn-hw-set-tuning')?.addEventListener('click', async () => {
       const adapter = this.#getActiveMqttAdapter();
       if (!adapter) return;
@@ -1043,6 +1110,7 @@ export class HardwareWorkspaceController {
       };
       if (!evt.connected) {
         this.latestTelemetry = null;
+        this._lastDeviceObstacleStopCm = null;
       }
       this.#appendConsole(`[MQTT] ${evt.message || (evt.connected ? 'Connected' : 'Disconnected')}`, 'sys');
     } else if (evt.type === 'tx') {
@@ -1074,6 +1142,34 @@ export class HardwareWorkspaceController {
           this._prevEncSample = { tMs: nextTel.tMs, encL: nextTel.encLeftTicks, encR: nextTel.encRightTicks };
         }
         this.latestTelemetry = nextTel;
+        if (Number.isFinite(nextTel.obstacleStopCm)) {
+          const obstacleInput = $('hw-obstacle-stop-cm');
+          if (obstacleInput && !obstacleInput.dataset.userEdited && document.activeElement !== obstacleInput && nextTel.obstacleStopCm !== this._lastDeviceObstacleStopCm) {
+            obstacleInput.value = String(Number(nextTel.obstacleStopCm.toFixed(1)));
+          }
+          if (!obstacleInput?.dataset.userEdited && document.activeElement !== obstacleInput) this._lastDeviceObstacleStopCm = nextTel.obstacleStopCm;
+        }
+        if (Number.isFinite(nextTel.obstacleBackupTriggerCm)) {
+          const backupInput = $('hw-backup-trigger-cm');
+          if (backupInput && !backupInput.dataset.userEdited && document.activeElement !== backupInput && nextTel.obstacleBackupTriggerCm !== this._lastDeviceBackupTriggerCm) {
+            backupInput.value = String(Number(nextTel.obstacleBackupTriggerCm.toFixed(1)));
+          }
+          if (!backupInput?.dataset.userEdited && document.activeElement !== backupInput) this._lastDeviceBackupTriggerCm = nextTel.obstacleBackupTriggerCm;
+        }
+        if (Number.isFinite(nextTel.obstacleBackupDistanceCm)) {
+          const distanceInput = $('hw-backup-distance-cm');
+          if (distanceInput && !distanceInput.dataset.userEdited && document.activeElement !== distanceInput && nextTel.obstacleBackupDistanceCm !== this._lastDeviceBackupDistanceCm) {
+            distanceInput.value = String(Number(nextTel.obstacleBackupDistanceCm.toFixed(1)));
+          }
+          if (!distanceInput?.dataset.userEdited && document.activeElement !== distanceInput) this._lastDeviceBackupDistanceCm = nextTel.obstacleBackupDistanceCm;
+        }
+        if ($('state-stage')) {
+          $('state-stage').textContent = Number.isFinite(nextTel.stageCount) && nextTel.stageCount > 0
+            ? (Number.isFinite(nextTel.stageIndex) && nextTel.stageIndex >= 1
+              ? `STAGE ${nextTel.stageIndex}/${nextTel.stageCount}${nextTel.postBackupProbe ? ' · RECOVERY PROBE' : ''}`
+              : `${nextTel.stageCount} STAGES READY`)
+            : '—';
+        }
         this._recordManualSample?.(nextTel);
         // Log telemetry every 10th frame (~2.5s) so TX/ACK/STATUS/EVENT lines stay visible
         this.mqttTelLogCount = (this.mqttTelLogCount + 1) % 10;
@@ -1206,7 +1302,7 @@ export class HardwareWorkspaceController {
       `Board/MCU  : ${diag.latestId ? `${diag.latestId.mcu} / ${diag.latestId.board} (FW ${diag.latestId.fwVersion})` : 'unidentified'}`,
       `MQTT State : ${diag.mqtt ? `host=${diag.mqtt.host}, robotId=${diag.mqtt.robotId}, auth=${diag.mqtt.authState}, sub=${diag.mqtt.subscriptionState}, latency=${diag.mqtt.lastLatencyMs ?? '--'}ms` : 'N/A'}`,
       `Last ACK   : ${diag.latestAck ? `${diag.latestAck.cmd} (${diag.latestAck.cmdId}) ok=${diag.latestAck.ok} code=${diag.latestAck.code} msg=${diag.latestAck.message}` : 'none'}`,
-      `Last Tel   : ${diag.latestTelemetry ? `state=${diag.latestTelemetry.navState}, armed=${diag.latestTelemetry.armed}, fault=${diag.latestTelemetry.fault}, pwm=${diag.latestTelemetry.lPwm}/${diag.latestTelemetry.rPwm}, enc=${diag.latestTelemetry.encLeftTicks ?? '-'}/${diag.latestTelemetry.encRightTicks ?? '-'}, imuOk=${diag.latestTelemetry.imuOk}, yaw=${diag.latestTelemetry.yawDeg}` : 'none'}`,
+      `Last Tel   : ${diag.latestTelemetry ? `state=${diag.latestTelemetry.navState}, armed=${diag.latestTelemetry.armed}, fault=${diag.latestTelemetry.fault}, pwm=${diag.latestTelemetry.lPwm}/${diag.latestTelemetry.rPwm}, reverse=${diag.latestTelemetry.backupDistanceCm?.toFixed?.(1) ?? '--'}/${diag.latestTelemetry.obstacleBackupDistanceCm?.toFixed?.(1) ?? '--'}cm, probe=${diag.latestTelemetry.postBackupProbe}, front=${diag.latestTelemetry.frontCm ?? '--'}cm, enc=${diag.latestTelemetry.encLeftTicks ?? '-'}/${diag.latestTelemetry.encRightTicks ?? '-'}, imuOk=${diag.latestTelemetry.imuOk}, yaw=${diag.latestTelemetry.yawDeg}` : 'none'}`,
       `Filter     : ${this.consoleFilter} (${this.consoleEntries.length} total entries)`,
       '--- LOG STREAM ---'
     ];
@@ -1252,7 +1348,7 @@ export class HardwareWorkspaceController {
     const canDisarm = conn;
     const canEstop = conn; // Always independent of telemetry freshness/device state
     const canClearFault = conn && (!isMqttConn || deviceState === 'online');
-    const canCalibrateImu = isMqttConn && deviceState === 'online' && !['MOVING', 'TURNING', 'MANUAL'].includes(robotState);
+    const canCalibrateImu = isMqttConn && deviceState === 'online' && !['MOVING', 'TURNING', 'BACKUP', 'MANUAL'].includes(robotState);
 
     let disabledReason = '';
     if (!conn) {
@@ -1310,6 +1406,9 @@ export class HardwareWorkspaceController {
     if ($('btn-hw-reset-enc')) $('btn-hw-reset-enc').disabled = !g.canCalibrateImu;
     if ($('btn-hw-set-speed')) $('btn-hw-set-speed').disabled = !g.canCalibrateImu;
     if ($('btn-hw-set-tuning')) $('btn-hw-set-tuning').disabled = !g.canCalibrateImu;
+    if ($('btn-hw-set-obstacle-stop')) $('btn-hw-set-obstacle-stop').disabled = !g.canCalibrateImu;
+    if ($('btn-hw-set-backup-trigger')) $('btn-hw-set-backup-trigger').disabled = !g.canCalibrateImu;
+    if ($('btn-hw-set-backup-distance')) $('btn-hw-set-backup-distance').disabled = !g.canCalibrateImu;
 
     for (const id of ['btn-wasd-w', 'btn-wasd-a', 'btn-wasd-s', 'btn-wasd-d', 'btn-wasd-stop']) {
       const el = $(id);
@@ -1458,6 +1557,7 @@ export class HardwareWorkspaceController {
       <tr><th>Motor PWM (L / R)</th><td>${t.lPwm} / ${t.rPwm} | Enc: ${encStr} | IMU: ${imuStr}</td></tr>
       <tr><th>Jarak &amp; Kecepatan</th><td>${distStr} | ${velStr} (D=${(wheelR * 2).toFixed(2)} cm, PPR=${ppr})</td></tr>
       <tr><th>State / Safety</th><td>${t.navState} | Armed=${t.armed ? 'YES' : 'NO'} | Fault=${t.fault}${t.missionId ? ` | Mission=${t.missionId}` : ''}</td></tr>
+      <tr><th>Reverse Recovery</th><td>${Number.isFinite(t.backupDistanceCm) ? `${t.backupDistanceCm.toFixed(1)} cm` : '--'} / target ${Number.isFinite(t.obstacleBackupDistanceCm) ? `${t.obstacleBackupDistanceCm.toFixed(1)} cm` : '--'} | Probe=${t.postBackupProbe ? 'ACTIVE' : 'NO'} | PWM=${t.lPwm}/${t.rPwm}</td></tr>
     `;
   }
 
@@ -1467,6 +1567,14 @@ export class HardwareWorkspaceController {
     const x = Math.min(122, Math.max(0, Number(Number(xCm).toFixed(1))));
     const y = Math.min(122, Math.max(0, Number(Number(yCm).toFixed(1))));
     return adapter.sendCommand('SET_POSE', { xCm: x, yCm: y });
+  }
+
+  async sendPoseCorrection(dxCm, dyCm) {
+    const adapter = this.#getActiveMqttAdapter();
+    if (!adapter) return { ok: false, skipped: true, error: 'Live MQTT transport is not active.' };
+    const dx = Number(Number(dxCm).toFixed(2));
+    const dy = Number(Number(dyCm).toFixed(2));
+    return adapter.sendCommand('QUEUE_POSE_CORRECTION', { dxCm: dx, dyCm: dy }, { ttlMs: 2500, ackTimeoutMs: 1200 });
   }
 
   getDiagnostics() {

@@ -36,8 +36,12 @@ export const MQTT_COMMANDS = Object.freeze([
   'CALIBRATE_IMU',
   'RESET_ENC',
   'SET_SPEED',
+  'SET_OBSTACLE_STOP',
+  'SET_BACKUP_TRIGGER',
+  'SET_BACKUP_DISTANCE',
   'SET_TUNING',
   'SET_POSE',
+  'QUEUE_POSE_CORRECTION',
   'MANUAL',
   'MISSION_BEGIN',
   'MISSION_CHUNK',
@@ -183,6 +187,21 @@ export function validateCommandArgs(cmd, args = {}) {
     if (!Number.isFinite(val) || val < 5 || val > 120) {
       return { ok: false, error: 'SET_SPEED requires finite args.cmPerSec in [5, 120].' };
     }
+  } else if (cmd === 'SET_OBSTACLE_STOP') {
+    const stopCm = Number(args.stopCm);
+    if (!Number.isFinite(stopCm) || stopCm < 1 || stopCm > 50 || Math.abs(stopCm * 2 - Math.round(stopCm * 2)) > 1e-6) {
+      return { ok: false, error: 'SET_OBSTACLE_STOP requires finite args.stopCm in [1, 50].' };
+    }
+  } else if (cmd === 'SET_BACKUP_TRIGGER') {
+    const backupCm = Number(args.backupCm);
+    if (!Number.isFinite(backupCm) || backupCm < 1 || backupCm > 30 || Math.abs(backupCm * 2 - Math.round(backupCm * 2)) > 1e-6) {
+      return { ok: false, error: 'SET_BACKUP_TRIGGER requires finite args.backupCm in [1, 30].' };
+    }
+  } else if (cmd === 'SET_BACKUP_DISTANCE') {
+    const distanceCm = Number(args.distanceCm);
+    if (!Number.isFinite(distanceCm) || distanceCm < 2 || distanceCm > 18 || Math.abs(distanceCm * 2 - Math.round(distanceCm * 2)) > 1e-6) {
+      return { ok: false, error: 'SET_BACKUP_DISTANCE requires finite args.distanceCm in [2, 18].' };
+    }
   } else if (cmd === 'SET_TUNING') {
     for (const k of ['kickPwm', 'cruisePwm', 'turnMinPwm', 'turnMaxPwm']) {
       const v = Number(args[k]);
@@ -202,6 +221,12 @@ export function validateCommandArgs(cmd, args = {}) {
     const y = Number(args.yCm);
     if (!Number.isFinite(x) || x < 0 || x > 122 || !Number.isFinite(y) || y < 0 || y > 122) {
       return { ok: false, error: 'SET_POSE requires finite args.xCm and args.yCm in [0, 122].' };
+    }
+  } else if (cmd === 'QUEUE_POSE_CORRECTION') {
+    const dx = Number(args.dxCm);
+    const dy = Number(args.dyCm);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.hypot(dx, dy) < 0.5 || Math.hypot(dx, dy) > 8) {
+      return { ok: false, error: 'QUEUE_POSE_CORRECTION requires a finite non-zero delta with magnitude <= 8 cm.' };
     }
   } else if (cmd === 'MANUAL') {
     if (!Number.isInteger(args.lPwm) || args.lPwm < -255 || args.lPwm > 255) {
@@ -383,6 +408,13 @@ export function parseMqttTelemetry(rawPayload, defaultSource = 'mqtt_hardware') 
         yawDeg,
         leftCm: Number.isFinite(Number(obj.leftCm)) ? Number(obj.leftCm) : null,
         frontCm: Number.isFinite(Number(obj.frontCm)) ? Number(obj.frontCm) : null,
+        obstacleStopCm: Number.isFinite(Number(obj.obstacleStopCm)) ? Number(obj.obstacleStopCm) : null,
+        obstacleBackupTriggerCm: Number.isFinite(Number(obj.obstacleBackupTriggerCm)) ? Number(obj.obstacleBackupTriggerCm) : null,
+        obstacleBackupDistanceCm: Number.isFinite(Number(obj.obstacleBackupDistanceCm)) ? Number(obj.obstacleBackupDistanceCm) : null,
+        backupDistanceCm: Number.isFinite(Number(obj.backupDistanceCm)) ? Number(obj.backupDistanceCm) : null,
+        stageIndex: Number.isFinite(Number(obj.stageIndex)) ? Number(obj.stageIndex) : null,
+        stageCount: Number.isFinite(Number(obj.stageCount)) ? Number(obj.stageCount) : null,
+        postBackupProbe: obj.postBackupProbe === true,
         rightCm: Number.isFinite(Number(obj.rightCm)) ? Number(obj.rightCm) : null,
         lPwm: Number.isFinite(Number(obj.lPwm)) ? Number(obj.lPwm) : 0,
         rPwm: Number.isFinite(Number(obj.rPwm)) ? Number(obj.rPwm) : 0,

@@ -762,6 +762,10 @@
                 <div class="metric-item"><span class="metric-label">Telemetry</span><strong id="state-telemetry" class="metric-value mono">Belum Ada</strong></div>
                 <div class="metric-item"><span class="metric-label">Status Robot</span><strong id="state-robot" class="metric-value mono">DISARMED</strong></div>
               </div>
+              <div class="metric-item" style="margin-top: var(--space-2);">
+                <span class="metric-label">Mission Stage</span>
+                <strong id="state-stage" class="metric-value mono">—</strong>
+              </div>
 
               <!-- MQTT Wireless (EMQX Cloud WSS) Controls -->
               <div id="monitor-mqtt-panel" class="panel-section" hidden>
@@ -824,6 +828,24 @@
                   <input type="number" id="hw-straight-speed" class="text-input mono" value="28" min="5" max="120" step="0.5" inputmode="decimal" aria-label="Skala kecepatan lurus dalam cm per detik (5 hingga 120)" style="width: 78px;">
                 </label>
                 <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-speed" disabled title="Kirim nilai STRAIGHT_CM_PER_SEC baru ke ESP32 tanpa flash ulang">Set Skala</button>
+              </div>
+              <div class="action-row" style="margin-top: var(--space-3); gap: var(--space-3); flex-wrap: wrap;">
+                <label class="inline-control" for="hw-obstacle-stop-cm" title="Jarak hard-halt sensor depan. Pada stage perantara, nilai ini mengakhiri gerak maju dan memulai belokan yang direncanakan; pada stage terakhir, robot berhenti aman.">
+                  <span>Ultrasonic Halt (cm)</span>
+                  <input type="number" id="hw-obstacle-stop-cm" class="text-input mono" value="16" min="1" max="50" step="0.5" inputmode="decimal" aria-label="Jarak halt ultrasonik, 1 sampai 50 sentimeter" style="width: 78px;">
+                </label>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-obstacle-stop" disabled title="Terapkan jarak halt ultrasonik ke ESP32 tanpa flash ulang; robot harus diam">Terapkan Jarak Halt</button>
+                <label class="inline-control" for="hw-backup-trigger-cm" title="Pemicu reverse hanya digunakan sebagai pemulihan setelah Ultrasonic Halt tercapai dan sisi belokan yang direncanakan masih terhalang.">
+                  <span>Reverse Recovery Trigger (cm)</span>
+                  <input type="number" id="hw-backup-trigger-cm" class="text-input mono" value="5" min="1" max="30" step="0.5" inputmode="decimal" aria-label="Jarak pemicu pemulihan reverse, 1 sampai 30 sentimeter" style="width: 78px;">
+                </label>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-backup-trigger" disabled title="Terapkan jarak pemicu pemulihan reverse ke ESP32 tanpa flash ulang; robot harus diam">Terapkan Trigger</button>
+                <label class="inline-control" for="hw-backup-distance-cm" title="Target jarak tempuh mundur; firmware tetap menunggu clearance sensor depan dan membatasi jarak maksimum 18 cm.">
+                  <span>Reverse Distance (cm)</span>
+                  <input type="number" id="hw-backup-distance-cm" class="text-input mono" value="5" min="2" max="18" step="0.5" inputmode="decimal" aria-label="Target jarak mundur, 2 sampai 18 sentimeter" style="width: 78px;">
+                </label>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-hw-set-backup-distance" disabled title="Terapkan target jarak mundur ke ESP32 tanpa flash ulang; robot harus diam">Set Distance</button>
+                <span class="panel-subtitle">Halt: 1–50 cm · Reverse recovery trigger: 1–30 cm · Reverse target: 2–18 cm (default 5 cm) · step 0.5 cm. Forward stage selalu berhenti di Halt dahulu; reverse hanya dipakai jika sisi belokan masih terhalang.</span>
               </div>
               <div id="monitor-safety-reason" class="panel-subtitle" role="status" aria-live="polite" style="margin-top: var(--space-2);">
                 Hubungkan perangkat dan pastikan telemetry aktif (fresh) sebelum mengaktifkan ARM atau GO.

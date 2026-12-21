@@ -1023,7 +1023,7 @@ float wrapDeg(float a) { while (a > 180.0f) a -= 360.0f; while (a <= -180.0f) a 
 
 void publishEvent(const char* kind, const char* detail) {
   if (!gMqtt.connected()) return;
-  char buf[192];
+  char buf[320];
   snprintf(buf, sizeof(buf), "{\\"v\\":\\"%s\\",\\"event\\":\\"%s\\",\\"detail\\":\\"%s\\",\\"tMs\\":%lu}",
            MQTT_PROTO_VER, kind, detail, (unsigned long)millis());
   gMqtt.publish(gTopicEvent, buf, false);
@@ -1031,7 +1031,7 @@ void publishEvent(const char* kind, const char* detail) {
 
 void publishAck(const char* cmdId, const char* cmd, bool ok, const char* code, const char* msg) {
   if (!gMqtt.connected()) return;
-  char buf[256];
+  char buf[384];
   snprintf(buf, sizeof(buf),
            "{\\"v\\":\\"%s\\",\\"cmdId\\":\\"%s\\",\\"cmd\\":\\"%s\\",\\"ok\\":%s,\\"code\\":\\"%s\\",\\"message\\":\\"%s\\",\\"ts\\":%lu}",
            MQTT_PROTO_VER, cmdId, cmd, ok ? "true" : "false", code, msg, (unsigned long)millis());
@@ -1400,7 +1400,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
       publishEvent("ONBOARD_PLAN", summary);
       publishAck(cmdId, cmd, true, "ONBOARD_PLAN_OK", summary);
     } else {
-      publishAck(cmdId, cmd, false, "NO_PATH", "Onboard 3D A* failed to find path or out of heap");
+      publishAck(cmdId, cmd, false, "PLAN_FAILED", summary);
     }
   } else if (strcmp(cmd, "QUEUE_POSE_CORRECTION") == 0) {
     if (gState != NAV_TURNING) {
@@ -1710,9 +1710,10 @@ bool savePresetToNvs() {
 bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
   const uint8_t CELL_CM = 2;
   const uint8_t GRID_N = 61;
-  const uint16_t CELLS = GRID_N * GRID_N;
-  const uint16_t STATES = CELLS * 4;
-  const uint16_t HEAP_CAP = 8192;
+  const uint16_t CELLS = GRID_N * GRID_N;      // 3,721
+  const uint16_t STATES = CELLS * 4;           // 14,884
+  const uint16_t HEAP_CAP = 2048;
+  const uint16_t INF16 = 0xFFFF;
   const int8_t DX[4] = { 1, 0, -1, 0 };
   const int8_t DY[4] = { 0, 1, 0, -1 };
   struct OnbWall { float x1, y1, x2, y2; };
@@ -1722,19 +1723,28 @@ bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
     { 30.0f, 35.0f,  30.0f, 67.0f },
     { 90.0f, 32.0f, 122.0f, 32.0f }
   };
-  struct OnbHeap { float f; uint16_t k; };
+  struct OnbHeap { uint16_t f; uint16_t k; };
 
   uint32_t t0 = millis();
-  uint8_t* wall = (uint8_t*)calloc(CELLS, 1);
-  uint8_t* blocked = (uint8_t*)calloc(CELLS, 1);
-  float* gScore = (float*)malloc(sizeof(float) * STATES);
-  int16_t* parent = (int16_t*)malloc(sizeof(int16_t) * STATES);
-  uint8_t* closed = (uint8_t*)calloc(STATES, 1);
-  OnbHeap* heap = (OnbHeap*)malloc(sizeof(OnbHeap) * HEAP_CAP);
-  if (!wall || !blocked || !gScore || !parent || !closed || !heap) {
-    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+  // Compact bitsets + uint16_t tables (~70 KB peak vs ~177 KB previously) so A* fits alongside Wi-Fi+TLS!
+  const uint16_t cellBytes = (uint16_t)((CELLS + 7) >> 3);
+  const uint16_t closedBytes = (uint16_t)((STATES + 7) >> 3);
+  uint8_t* wall    = (uint8_t*)calloc(cellBytes, 1);
+  uint8_t* blocked = (uint8_t*)calloc(cellBytes, 1);
+  uint8_t* closed  = (uint8_t*)calloc(closedBytes, 1);
+  uint16_t* gScore = (uint16_t*)malloc(sizeof(uint16_t) * STATES);
+  uint16_t* parent = (uint16_t*)malloc(sizeof(uint16_t) * STATES);
+  OnbHeap* heap    = (OnbHeap*)malloc(sizeof(OnbHeap) * HEAP_CAP);
+  if (!wall || !blocked || !closed || !gScore || !parent || !heap) {
+    uint32_t freeH = ESP.getFreeHeap();
+    free(wall); free(blocked); free(closed); free(gScore); free(parent); free(heap);
+    snprintf(outSummary, outSize, "OUT_OF_HEAP free=%luB maxBlk=%luB",
+             (unsigned long)freeH, (unsigned long)ESP.getMaxAllocHeap());
     return false;
   }
+
+  auto getBit = [](const uint8_t* arr, uint16_t idx) -> bool { return (arr[idx >> 3] & (1U << (idx & 7))) != 0; };
+  auto setBit = [](uint8_t* arr, uint16_t idx) { arr[idx >> 3] |= (uint8_t)(1U << (idx & 7)); };
 
   for (uint8_t s = 0; s < 4; s++) {
     for (int j = 0; j < GRID_N; j++) {
@@ -1742,7 +1752,7 @@ bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
       if (Y < walls[s].y1 - 1.0f || Y >= walls[s].y2 + 1.0f) continue;
       for (int i = 0; i < GRID_N; i++) {
         float X = ((float)i + 0.5f) * 2.0f;
-        if (X >= walls[s].x1 - 1.0f && X < walls[s].x2 + 1.0f) wall[j * GRID_N + i] = 1;
+        if (X >= walls[s].x1 - 1.0f && X < walls[s].x2 + 1.0f) setBit(wall, (uint16_t)(j * GRID_N + i));
       }
     }
   }
@@ -1754,30 +1764,33 @@ bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
     float Y = ((float)j + 0.5f) * 2.0f;
     for (int i = 0; i < GRID_N; i++) {
       float X = ((float)i + 0.5f) * 2.0f;
-      if (fminf(fminf(X, Y), fminf(122.0f - X, 122.0f - Y)) < safetyR) blocked[j * GRID_N + i] = 1;
-      if (wall[j * GRID_N + i]) {
+      if (fminf(fminf(X, Y), fminf(122.0f - X, 122.0f - Y)) < safetyR) setBit(blocked, (uint16_t)(j * GRID_N + i));
+      if (getBit(wall, (uint16_t)(j * GRID_N + i))) {
         for (int b = -K; b <= K; b++) {
           int v = j + b; if (v < 0 || v >= GRID_N) continue;
           for (int a = -K; a <= K; a++) {
             int u = i + a; if (u < 0 || u >= GRID_N) continue;
-            if (hypotf((float)a, (float)b) <= lim) blocked[v * GRID_N + u] = 1;
+            if (hypotf((float)a, (float)b) <= lim) setBit(blocked, (uint16_t)(v * GRID_N + u));
           }
         }
       }
     }
   }
 
-  int sx = 54, sy = 7;
+  int sx = 54, sy = 7; // Start (108, 15) -> cell (54, 7)
   int gx = isGoal2 ? 53 : 8;
-  int gy = 53;
-  if (blocked[sy * GRID_N + sx] || blocked[gy * GRID_N + gx]) {
-    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+  int gy = 53;         // Goal 1 (16, 106) / Goal 2 (106, 106)
+  if (getBit(blocked, (uint16_t)(sy * GRID_N + sx)) || getBit(blocked, (uint16_t)(gy * GRID_N + gx))) {
+    bool sb = getBit(blocked, (uint16_t)(sy * GRID_N + sx));
+    free(wall); free(blocked); free(closed); free(gScore); free(parent); free(heap);
+    snprintf(outSummary, outSize, "%s", sb ? "START_BLOCKED" : "GOAL_BLOCKED");
     return false;
   }
 
-  for (uint16_t i = 0; i < STATES; i++) { gScore[i] = 1e9f; parent[i] = -1; }
+  memset(gScore, 0xFF, sizeof(uint16_t) * STATES);
+  memset(parent, 0xFF, sizeof(uint16_t) * STATES);
   uint16_t hLen = 0;
-  auto pushH = [&](float f, uint16_t k) {
+  auto pushH = [&](uint16_t f, uint16_t k) {
     if (hLen >= HEAP_CAP) return;
     uint16_t i = hLen++;
     heap[i] = { f, k };
@@ -1804,54 +1817,56 @@ bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
     return top;
   };
 
-  uint16_t k0 = (uint16_t)((sy * GRID_N + sx) * 4 + 2);
-  gScore[k0] = 0.0f;
-  pushH((float)(abs(sx - gx) + abs(sy - gy)), k0);
+  uint16_t k0 = (uint16_t)((sy * GRID_N + sx) * 4 + 2); // Heading 2 = Barat (180 deg)
+  gScore[k0] = 0;
+  pushH((uint16_t)(abs(sx - gx) + abs(sy - gy)), k0);
 
-  int32_t endSt = -1;
+  uint16_t endSt = INF16;
   uint16_t expanded = 0;
   while (hLen > 0) {
     OnbHeap cur = popH();
     uint16_t k = cur.k;
-    if (closed[k]) continue;
-    closed[k] = 1;
+    if (getBit(closed, k)) continue;
+    setBit(closed, k);
     expanded++;
     uint8_t d = (uint8_t)(k & 3);
     uint16_t c = (uint16_t)(k >> 2);
     int x = (int)(c % GRID_N), y = (int)(c / GRID_N);
-    if (x == gx && y == gy) { endSt = (int32_t)k; break; }
-    float curG = gScore[k];
+    if (x == gx && y == gy) { endSt = k; break; }
+    uint16_t curG = gScore[k];
     for (uint8_t nd = 0; nd < 4; nd++) {
       int nx = x + DX[nd], ny = y + DY[nd];
       if (nx < 0 || ny < 0 || nx >= GRID_N || ny >= GRID_N) continue;
-      if (blocked[ny * GRID_N + nx]) continue;
+      if (getBit(blocked, (uint16_t)(ny * GRID_N + nx))) continue;
       uint8_t dd = (uint8_t)((nd - d + 4) % 4);
-      float turnCost = dd ? 3.0f * (dd == 2 ? 2.0f : 1.0f) : 0.0f;
+      uint16_t turnCost = dd ? (uint16_t)(3 * (dd == 2 ? 2 : 1)) : 0;
       uint16_t nk = (uint16_t)((ny * GRID_N + nx) * 4 + nd);
-      float nc = curG + 1.0f + turnCost;
+      uint16_t nc = (uint16_t)(curG + 1 + turnCost);
       if (nc < gScore[nk]) {
         gScore[nk] = nc;
-        parent[nk] = (int16_t)k;
-        pushH(nc + (float)(abs(nx - gx) + abs(ny - gy)), nk);
+        parent[nk] = k;
+        pushH((uint16_t)(nc + abs(nx - gx) + abs(ny - gy)), nk);
       }
     }
   }
 
   uint32_t elapsedMs = millis() - t0;
-  if (endSt < 0) {
-    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+  if (endSt == INF16) {
+    free(wall); free(blocked); free(closed); free(gScore); free(parent); free(heap);
+    snprintf(outSummary, outSize, "NO_PATH_FOUND expanded=%u t=%lums", (unsigned)expanded, (unsigned long)elapsedMs);
     return false;
   }
 
   uint16_t pLen = 0;
-  for (int32_t k = endSt; k >= 0; k = parent[k]) pLen++;
+  for (uint16_t k = endSt; k != INF16; k = parent[k]) pLen++;
   uint16_t* rev = (uint16_t*)malloc(sizeof(uint16_t) * pLen);
   if (!rev) {
-    free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
+    free(wall); free(blocked); free(closed); free(gScore); free(parent); free(heap);
+    snprintf(outSummary, outSize, "OUT_OF_HEAP_REV pLen=%u", (unsigned)pLen);
     return false;
   }
   uint16_t idx = pLen;
-  for (int32_t k = endSt; k >= 0; k = parent[k]) rev[--idx] = (uint16_t)k;
+  for (uint16_t k = endSt; k != INF16; k = parent[k]) rev[--idx] = k;
 
   uint8_t wpCount = 0;
   float prevX = START_X_CM, prevY = START_Y_CM, totalDist = 0.0f;
@@ -1875,8 +1890,11 @@ bool runOnboardAstarMqtt(bool isGoal2, char* outSummary, size_t outSize) {
     }
   }
 
-  free(rev); free(wall); free(blocked); free(gScore); free(parent); free(closed); free(heap);
-  if (wpCount == 0) return false;
+  free(rev); free(wall); free(blocked); free(closed); free(gScore); free(parent); free(heap);
+  if (wpCount == 0) {
+    snprintf(outSummary, outSize, "EMPTY_PATH");
+    return false;
+  }
 
   gNumWaypoints = wpCount;
   gWpIdx = 0;

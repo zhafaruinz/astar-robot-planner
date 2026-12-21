@@ -730,7 +730,7 @@
   }
 
   .canvas-frame canvas {
-    touch-action: none;
+    touch-action: pan-y;
   }
 
   .tool-segmented {

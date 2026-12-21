@@ -1409,6 +1409,9 @@ export class HardwareWorkspaceController {
           evt.parsed.ok ? 'ack' : 'error'
         );
       }
+      if (evt.parsed?.cmd === 'PLAN_ONBOARD' && evt.parsed?.ok && evt.parsed?.message) {
+        this.#renderOnboardPlanSummary(evt.parsed.message);
+      }
     } else if (evt.type === 'command_state') {
       if (evt.state && (evt.state.cmd !== 'PING' || evt.state.status !== 'acknowledged')) {
         this.latestCommandState = evt.state;

@@ -70,7 +70,8 @@
 // Set SWAP_MOTOR_CHANNELS_FOR_CHASSIS to 0 to use candidate mapping literally
 // (Left=25/26/27, Right=14/32/33), or 1 to match WASD polarity test on chassis
 // (Left=14/33/32, Right=25/26/27). Verify wheel spin direction with wheels lifted!
-#define SWAP_MOTOR_CHANNELS_FOR_CHASSIS 0
+// Verified physical robot chassis wiring: Left=14/33/32, Right=25/26/27
+#define SWAP_MOTOR_CHANNELS_FOR_CHASSIS 1
 
 #if SWAP_MOTOR_CHANNELS_FOR_CHASSIS
   const uint8_t PIN_ML_PWM  = 14;

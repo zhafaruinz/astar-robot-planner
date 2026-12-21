@@ -57,6 +57,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <Preferences.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,34 +138,78 @@ const float   US_RIGHT_ANGLE_DEG  = -40.0f;
 const uint32_t US_POLL_INTERVAL_MS = 50UL;    // 50 ms/sensor => 150 ms full cycle
 const uint32_t US_PULSE_TIMEOUT_US = 12000UL; // ~205 cm max range
 const uint32_t US_NOISE_MIN_US     = 120UL;   // < 2.0 cm echo treated as noise
-const float    STOP_FRONT_OBS_CM   = 15.0f;   // Trigger stop & dynamic A* replan (cm)
-const float    WARN_SIDE_OBS_CM    = 9.0f;    // Safe-stop threshold if side hits wall
-const uint8_t  US_OBS_CONFIRM_HITS = 2;       // Consecutive readings before action
-const uint8_t  US_FRONT_FAIL_LIMIT = 8;       // Consecutive invalid front reads -> fault
-const uint8_t  MAX_REPLANS         = 5;       // Max dynamic A* replans per run
+// 1 = Time-based straight distance (calibrated parity with mqtt/offline) + MPU6050 yaw lock + wall centering
+// 0 = Encoder-based straight distance + dual-encoder sync PID
+#define USE_TIME_BASED_NAV 1
 
-// Motor PWM, Breakaway Kickstart & Control Tuning (calibrated for fast 12V gearbox motors)
-const uint32_t PWM_FREQ_HZ       = 1000UL;
-const int16_t  KICK_PWM          = 100;   // Breakaway pulse PWM to overcome static deadband
-const uint32_t KICK_MS           = 60UL;  // Duration of breakaway pulse from standstill
-const int16_t  DRIVE_BASE_PWM    = 85;    // Cruise PWM after kickstart (0..255)
-const int16_t  DRIVE_MAX_PWM     = 140;
-const int16_t  TURN_MIN_PWM      = 75;    // Sustaining PWM after kickstart
-const int16_t  TURN_MAX_PWM      = 98;
-const float    TURN_SLOW_DEG     = 22.0f; // Enter pulse-and-coast below this error
-const float    TURN_TOL_DEG      = 4.5f;  // Acceptable turn finish tolerance (deg)
-const uint32_t TURN_PULSE_ON_MS  = 28UL;
-const uint32_t TURN_PULSE_OFF_MS = 70UL;
-const uint32_t TURN_SETTLE_MS    = 120UL;
+const float    STOP_FRONT_OBS_CM          = 10.0f; // Hard front halt / replan threshold (cm)
+const float    BACKUP_TRIGGER_CM_DEFAULT  = 5.0f;  // Reverse recovery trigger (cm)
+const float    BACKUP_DISTANCE_CM_DEFAULT = 2.0f;  // Reverse recovery distance target (cm)
+const float    FRONT_TURN_CM              = 14.0f; // Front-wall turn-assist threshold (cm)
+const float    OPEN_SIDE_CM               = 25.0f; // Side opening threshold for turn-assist (cm)
+const float    SIDE_ASSIST_MAX_CM         = 18.0f; // Max extra distance waiting for ultrasonic trigger (cm)
+const float    WARN_SIDE_OBS_CM           = 6.0f;  // Critical side contact safe-stop threshold (cm)
+const uint8_t  US_OBS_CONFIRM_HITS        = 2;     // Consecutive readings before action
+const uint8_t  US_FRONT_FAIL_LIMIT        = 8;     // Consecutive invalid front reads -> fault
+const uint8_t  MAX_REPLANS                = 5;     // Max dynamic A* replans per run
+
+// Golden calibrated motor PWM, breakaway kickstart & turn tuning (synced with mqtt/offline)
+const uint32_t PWM_FREQ_HZ             = 1000UL;
+const int16_t  KICK_PWM                = 155;   // Breakaway pulse PWM to overcome static deadband
+const uint32_t KICK_MS                 = 60UL;  // Duration of breakaway pulse from standstill
+const int16_t  DRIVE_CRUISE_PWM        = 115;   // Straight cruise PWM after kickstart (0..255)
+const int16_t  DRIVE_MAX_PWM           = 200;
+const float    STRAIGHT_CM_PER_SEC     = 23.0f; // Calibrated straight speed scale (cm/s)
+const float    TURN_SCALE              = 0.60f; // Linear turn PWM ratio relative to cruise PWM
+const int16_t  TURN_MIN_PWM            = 115;   // Sustaining turn PWM after kickstart
+const int16_t  TURN_MAX_PWM            = 120;
+const float    TURN_SLOW_DEG           = 22.0f; // Enter pulse-and-coast below this error (deg)
+const float    TURN_TOL_DEG            = 4.0f;  // Tight final heading tolerance (deg)
+const float    TURN_BRAKE_LOOKAHEAD_SEC = 0.10f;// Predict coast angle from measured yaw rate
+const float    TURN_RATE_SETTLE_DPS    = 8.0f;  // Heading must settle before advancing
+const uint32_t TURN_PULSE_ON_MS        = 28UL;
+const uint32_t TURN_PULSE_OFF_MS       = 70UL;
+const uint32_t TURN_SETTLE_MS          = 180UL;
+const float    FINAL_BRAKE_DISTANCE_CM = 10.0f;
+const int16_t  FINAL_APPROACH_MIN_PWM  = 70;
+
+// Runtime tunable parameters (persisted in ESP32 Flash NVS namespace "astar_cfg", shared with mqtt/offline)
+float   gStraightCmPerSec = STRAIGHT_CM_PER_SEC;
+float   gStopObsCm        = STOP_FRONT_OBS_CM;
+float   gBackupTriggerCm  = BACKUP_TRIGGER_CM_DEFAULT;
+float   gBackupTargetCm   = BACKUP_DISTANCE_CM_DEFAULT;
+int16_t gKickPwm          = KICK_PWM;
+int16_t gCruisePwm        = DRIVE_CRUISE_PWM;
+float   gTurnScale        = TURN_SCALE;
+int16_t gTurnMinPwm       = TURN_MIN_PWM;
+int16_t gTurnMaxPwm       = TURN_MAX_PWM;
+
 uint32_t gMoveKickUntilMs = 0;
+uint32_t gMoveStartMs     = 0;
+uint32_t gTurnStallMs     = 0;
+float    gTurnBestErr     = 180.0f;
+int16_t  gTurnStallBoost  = 0;
+float    gMoveDistanceCm  = 0.0f;
+uint32_t gBackupStartMs   = 0;
+float    gBackupDistanceCm = 0.0f;
+uint8_t  gBackupClearHits = 0;
+uint32_t gBackupLastFrontMs = 0;
+const float    BACKUP_CLEAR_CM = 12.0f;
+const uint32_t BACKUP_STOP_MS  = 120UL;
+const uint32_t BACKUP_KICK_MS  = 90UL;
+const uint32_t BACKUP_MAX_MS   = 1600UL;
+const uint8_t  BACKUP_CLEAR_HITS_REQUIRED = 2;
 
-// Straight-line Heading + Dual-Encoder Sync PID (PROVISIONAL)
+// Straight-line Heading + Dual-Encoder Sync + Ultrasonic Wall-Centering PID
 const float    KP_YAW            = 3.0f;
 const float    KI_YAW            = 0.05f;
 const float    KD_YAW            = 0.40f;
 const float    KP_ENC            = 2.5f;
 const float    KI_ENC            = 0.05f;
 const float    KD_ENC            = 0.30f;
+const float    KP_WALL           = 1.4f;
+const float    WALL_MAX_CM       = 42.0f;
+const float    WALL_REPEL_CM     = 16.0f;
 
 // Motion Safety Timeouts (Prevents runaway if wheels slip/stall or sensor fails)
 const uint32_t TURN_TIMEOUT_MS         = 6000UL;  // Max time allowed for one pivot turn
@@ -224,7 +269,8 @@ enum NavState : uint8_t {
   NAV_TURNING = 2,
   NAV_MOVING = 3,
   NAV_GOAL_REACHED = 4,
-  NAV_FAULT_STOP = 5
+  NAV_FAULT_STOP = 5,
+  NAV_BACKUP = 6
 };
 
 enum SafetyFault : uint8_t {
@@ -373,6 +419,7 @@ const char* navStateStr(NavState s) {
     case NAV_TURNING:      return "TURNING";
     case NAV_MOVING:       return "MOVING";
     case NAV_GOAL_REACHED: return "GOAL_REACHED";
+    case NAV_BACKUP:       return "BACKUP";
     default:               return "FAULT_STOP";
   }
 }
@@ -549,7 +596,7 @@ void updateUltrasonics(uint32_t nowMs) {
 
   if (gUsSlot == 1) {
     // Center/Front sensor obstacle confirmation
-    if (gUs[1].status == US_VALID && gUs[1].distanceCm < STOP_FRONT_OBS_CM) {
+    if (gUs[1].status == US_VALID && gUs[1].distanceCm < gStopObsCm) {
       if (gFrontObsHits < 10) gFrontObsHits++;
     } else if (gUs[1].status == US_VALID) {
       gFrontObsHits = 0;
@@ -928,6 +975,9 @@ void beginWaypointSegment(uint8_t wpIdx, uint32_t nowMs) {
   gTurnPulseActive = false;
   gTurnSettleMs = 0;
   gTurnPulseMs = nowMs;
+  gTurnStallMs = nowMs;
+  gTurnBestErr = 180.0f;
+  gTurnStallBoost = 0;
   gPhaseStartMs = nowMs;
   gPhaseTimeoutMs = TURN_TIMEOUT_MS;
   gLastEncProgressMs = nowMs;
@@ -941,16 +991,94 @@ void beginWaypointSegment(uint8_t wpIdx, uint32_t nowMs) {
   Serial.print(F(" cm targetYaw=")); Serial.println(gTargetYawDeg, 1);
 }
 
-void updateNavigation(uint32_t nowMs) {
-  if (!gArmed || (gState != NAV_TURNING && gState != NAV_MOVING)) return;
+bool usFresh(const UltrasonicChannel& ch, uint32_t nowMs) {
+  return ch.status == US_VALID && ch.lastUpdateMs > 0 && (nowMs - ch.lastUpdateMs) <= 450UL;
+}
 
-  // Critical safety checks before every motor update
+float wallSteeringCorrection(uint32_t nowMs) {
+  bool lOk = usFresh(gUs[0], nowMs) && gUs[0].distanceCm > 2.0f && gUs[0].distanceCm < WALL_MAX_CM;
+  bool rOk = usFresh(gUs[2], nowMs) && gUs[2].distanceCm > 2.0f && gUs[2].distanceCm < WALL_MAX_CM;
+  float err = 0.0f;
+  if (lOk && rOk) err = gUs[0].distanceCm - gUs[2].distanceCm; // + => steer left
+  else if (lOk && gUs[0].distanceCm < WALL_REPEL_CM) err = gUs[0].distanceCm - WALL_REPEL_CM;
+  else if (rOk && gUs[2].distanceCm < WALL_REPEL_CM) err = WALL_REPEL_CM - gUs[2].distanceCm;
+  else return 0.0f;
+  return constrain(KP_WALL * err, -32.0f, 32.0f);
+}
+
+void startBackupRecovery(uint32_t nowMs) {
+  setMotors(0, 0);
+  gBackupStartMs = nowMs;
+  gBackupDistanceCm = 0.0f;
+  gBackupClearHits = 0;
+  gBackupLastFrontMs = gUs[1].lastUpdateMs;
+  gPhaseStartMs = nowMs;
+  gPhaseTimeoutMs = BACKUP_MAX_MS + 500UL;
+  gState = NAV_BACKUP;
+  Serial.printf("[BACKUP] Front %.1f cm <= %.1f cm — reversing %.1f cm\n",
+                gUs[1].distanceCm, gBackupTriggerCm, gBackupTargetCm);
+}
+
+void updateNavigation(uint32_t nowMs) {
+  if (!gArmed || (gState != NAV_TURNING && gState != NAV_MOVING && gState != NAV_BACKUP)) return;
+
   if (!gImuOk) {
     safeStop(FAULT_IMU, "MPU6050 communication failed");
     return;
   }
+  if (gState == NAV_BACKUP) {
+    if (gUs[1].lastUpdateMs != gBackupLastFrontMs) {
+      gBackupLastFrontMs = gUs[1].lastUpdateMs;
+      if (usFresh(gUs[1], nowMs) && gUs[1].distanceCm >= BACKUP_CLEAR_CM) {
+        if (gBackupClearHits < BACKUP_CLEAR_HITS_REQUIRED) gBackupClearHits++;
+      } else {
+        gBackupClearHits = 0;
+      }
+    }
+    uint32_t elapsed = nowMs - gBackupStartMs;
+    if (elapsed < BACKUP_STOP_MS) {
+      setMotors(0, 0);
+      return;
+    }
+    gBackupDistanceCm = ((float)(elapsed - BACKUP_STOP_MS) * 0.001f) * gStraightCmPerSec * 0.7f;
+    bool cleared = (gBackupDistanceCm >= gBackupTargetCm && gBackupClearHits >= BACKUP_CLEAR_HITS_REQUIRED);
+    if (cleared || elapsed >= BACKUP_MAX_MS) {
+      setMotors(0, 0);
+      gFrontObsHits = 0;
+      // After reversing clear, attempt onboard A* replanning from current pose
+      if (gReplanCount < MAX_REPLANS && usFresh(gUs[1], nowMs) && gUs[1].distanceCm < FRONT_TURN_CM) {
+        gReplanCount++;
+        Serial.printf("[REPLAN] Attempt %u/%u after backup...\n", gReplanCount, MAX_REPLANS);
+        markObstacleInFront(gUs[1].distanceCm);
+        if (runOnboardAstar(false, gPosX, gPosY, nearestHeadingIndex(gYawDeg)) && gWaypointCount >= 2) {
+          printPlanSummary();
+          gActiveWpIdx = 1;
+          beginWaypointSegment(gActiveWpIdx, nowMs);
+          return;
+        }
+      }
+      // Continue mission turn toward next waypoint
+      gActiveWpIdx++;
+      if (gActiveWpIdx >= gWaypointCount) {
+        gArmed = false;
+        gState = NAV_GOAL_REACHED;
+        Serial.println(F("[NAV] GOAL_REACHED! Motors stopped and disarmed."));
+      } else {
+        beginWaypointSegment(gActiveWpIdx, nowMs);
+      }
+      return;
+    }
+    int16_t revPwm = (elapsed < BACKUP_STOP_MS + BACKUP_KICK_MS) ? gKickPwm : gCruisePwm;
+    setMotors(-revPwm, -revPwm);
+    return;
+  }
+
+  // Trigger reverse recovery when front bumper is very close, or dynamic A* replan at gStopObsCm
+  if (gState == NAV_MOVING && usFresh(gUs[1], nowMs) && gUs[1].distanceCm <= gBackupTriggerCm) {
+    startBackupRecovery(nowMs);
+    return;
+  }
   if (gFrontObsHits >= US_OBS_CONFIRM_HITS) {
-    // Stop and attempt sequential dynamic A* replanning instead of immediate FAULT_STOP
     setMotors(0, 0);
     gFrontObsHits = 0;
     if (gReplanCount >= MAX_REPLANS) {
@@ -958,9 +1086,8 @@ void updateNavigation(uint32_t nowMs) {
       return;
     }
     gReplanCount++;
-    Serial.print(F("[REPLAN] Obstacle detected at ")); Serial.print(gUs[1].distanceCm, 1);
-    Serial.print(F(" cm (attempt ")); Serial.print(gReplanCount);
-    Serial.print('/'); Serial.print(MAX_REPLANS); Serial.println(F(") — searching new A* path..."));
+    Serial.printf("[REPLAN] Obstacle at %.1f cm (%u/%u) — running onboard A*...\n",
+                  gUs[1].distanceCm, gReplanCount, MAX_REPLANS);
     markObstacleInFront(gUs[1].distanceCm);
     uint8_t curHdg = nearestHeadingIndex(gYawDeg);
     if (runOnboardAstar(false, gPosX, gPosY, curHdg) && gWaypointCount >= 2) {
@@ -987,9 +1114,12 @@ void updateNavigation(uint32_t nowMs) {
 
   if (gState == NAV_TURNING) {
     float err = wrapDeg(gTargetYawDeg - gYawDeg);
-    if (fabsf(err) <= TURN_TOL_DEG) {
+    float absErr = fabsf(err);
+    float predictedErr = wrapDeg(err - gYawRateDps * TURN_BRAKE_LOOKAHEAD_SEC);
+    if (absErr <= TURN_TOL_DEG && fabsf(gYawRateDps) <= TURN_RATE_SETTLE_DPS) {
       setMotors(0, 0);
       gTurnPulseActive = false;
+      gTurnStallBoost = 0;
       if (gTurnSettleMs == 0) gTurnSettleMs = nowMs;
       if (nowMs - gTurnSettleMs >= TURN_SETTLE_MS) {
         gTurnSettleMs = 0;
@@ -1001,26 +1131,37 @@ void updateNavigation(uint32_t nowMs) {
         uint32_t calcTo = (uint32_t)((gSegDistCm / MIN_EXPECTED_SPEED_CMS) * 1000.0f) + 3000UL;
         gPhaseTimeoutMs = (calcTo > SEG_MIN_TIMEOUT_MS) ? calcTo : SEG_MIN_TIMEOUT_MS;
         resetStraightPid();
+        gMoveStartMs = nowMs;
+        gMoveDistanceCm = 0.0f;
         gMoveKickUntilMs = nowMs + KICK_MS;
         gState = NAV_MOVING;
       }
     } else {
       gTurnSettleMs = 0;
+      if (absErr + 1.5f < gTurnBestErr) {
+        gTurnBestErr = absErr;
+        gTurnStallMs = nowMs;
+      } else if (nowMs - gTurnStallMs > 650UL) {
+        if (gTurnStallBoost < 25) gTurnStallBoost += 5;
+        gTurnStallMs = nowMs;
+      }
       int8_t dir = (err > 0.0f) ? 1 : -1;
-      float absErr = fabsf(err);
-      if (absErr > TURN_SLOW_DEG) {
-        float frac = constrain((absErr - TURN_SLOW_DEG) / 68.0f, 0.0f, 1.0f);
-        int16_t p = (int16_t)(TURN_MIN_PWM + frac * (float)(TURN_MAX_PWM - TURN_MIN_PWM));
+      if (absErr > TURN_SLOW_DEG && fabsf(predictedErr) > TURN_TOL_DEG) {
+        int16_t baseTurn = (int16_t)lroundf((float)gCruisePwm * gTurnScale);
+        int16_t p = constrain(baseTurn + gTurnStallBoost, gTurnMinPwm, gTurnMaxPwm);
         setMotors(-dir * p, dir * p);
         gTurnPulseActive = true;
         gTurnPulseMs = nowMs;
+      } else if (fabsf(predictedErr) <= TURN_TOL_DEG) {
+        setMotors(0, 0);
       } else {
         uint32_t waitMs = gTurnPulseActive ? TURN_PULSE_ON_MS : TURN_PULSE_OFF_MS;
         if (nowMs - gTurnPulseMs >= waitMs) {
           gTurnPulseActive = !gTurnPulseActive;
           gTurnPulseMs = nowMs;
         }
-        if (gTurnPulseActive) setMotors(-dir * TURN_MIN_PWM, dir * TURN_MIN_PWM);
+        int16_t pulsePwm = constrain(gTurnMinPwm + gTurnStallBoost, gTurnMinPwm, gTurnMaxPwm);
+        if (gTurnPulseActive) setMotors(-dir * pulsePwm, dir * pulsePwm);
         else setMotors(0, 0);
       }
     }
@@ -1030,7 +1171,10 @@ void updateNavigation(uint32_t nowMs) {
     int32_t dL = curL - gSegStartL;
     int32_t dR = curR - gSegStartR;
 
-    // Encoder stall detection (prevents blind driving if encoders or motors fail)
+#if USE_TIME_BASED_NAV
+    float tr = ((float)(nowMs - gMoveStartMs) * 0.001f) * gStraightCmPerSec;
+    gMoveDistanceCm = tr;
+#else
     int32_t encSum = curL + curR;
     if (encSum != gLastEncSum) {
       gLastEncSum = encSum;
@@ -1039,9 +1183,31 @@ void updateNavigation(uint32_t nowMs) {
       safeStop(FAULT_ENCODER_STALL, "No encoder ticks detected while driving");
       return;
     }
+    float tr = 0.5f * (float)(dL + dR) * CM_PER_TICK;
+    gMoveDistanceCm = tr;
+#endif
 
-    float traveledCm = 0.5f * (float)(dL + dR) * CM_PER_TICK;
-    if (traveledCm >= gSegDistCm) {
+    // Ultrasonic-first turn assist for intermediate waypoints (parity with mqtt/offline)
+    bool hasNextWp = (gActiveWpIdx + 1) < gWaypointCount;
+    bool turnReady = false;
+    if (hasNextWp) {
+      bool frontWallTrigger = usFresh(gUs[1], nowMs) && gUs[1].distanceCm <= FRONT_TURN_CM;
+      if (frontWallTrigger && tr >= (gSegDistCm * 0.45f)) {
+        turnReady = true;
+      } else if (tr >= gSegDistCm) {
+        turnReady = true;
+        int16_t nextTurn = gWaypoints[gActiveWpIdx + 1].turnAngleDeg;
+        if (nextTurn > 45 && usFresh(gUs[0], nowMs) && gUs[0].distanceCm < OPEN_SIDE_CM && tr < gSegDistCm + SIDE_ASSIST_MAX_CM) {
+          turnReady = false;
+        } else if (nextTurn < -45 && usFresh(gUs[2], nowMs) && gUs[2].distanceCm < OPEN_SIDE_CM && tr < gSegDistCm + SIDE_ASSIST_MAX_CM) {
+          turnReady = false;
+        }
+      }
+    } else {
+      turnReady = (tr >= gSegDistCm);
+    }
+
+    if (turnReady) {
       gActiveWpIdx++;
       if (gActiveWpIdx >= gWaypointCount) {
         setMotors(0, 0);
@@ -1067,8 +1233,9 @@ void updateNavigation(uint32_t nowMs) {
     gYawPrevErr = errYaw;
     float uYaw = KP_YAW * errYaw + KI_YAW * gYawInt + KD_YAW * dYaw;
 
-    // 2. Dual-Encoder Sync PID (disabled automatically if one channel reads 0)
+    // 2. Dual-Encoder Sync PID (disabled in time-based mode)
     float uEnc = 0.0f;
+#if !USE_TIME_BASED_NAV
     bool oneEncoderDead = ((dL + dR) >= 6) && (dL == 0 || dR == 0);
     if (!oneEncoderDead) {
       float errEnc = (float)(dL - dR);
@@ -1077,9 +1244,20 @@ void updateNavigation(uint32_t nowMs) {
       gEncPrevErr = errEnc;
       uEnc = constrain(KP_ENC * errEnc + KI_ENC * gEncInt + KD_ENC * dEnc, -55.0f, 55.0f);
     }
+#endif
 
-    int16_t basePwm = ((long)(nowMs - gMoveKickUntilMs) < 0) ? KICK_PWM : DRIVE_BASE_PWM;
-    int16_t corr = (int16_t)constrain(uYaw + uEnc, -60.0f, 60.0f);
+    // 3. Ultrasonic wall-centering prioritized over IMU inside corridors
+    float uWall = wallSteeringCorrection(nowMs);
+    float yawBlend = (uWall != 0.0f) ? (0.45f * uYaw) : uYaw;
+    int16_t corr = (int16_t)constrain(uWall + yawBlend + uEnc, -60.0f, 60.0f);
+    int16_t basePwm = ((long)(nowMs - gMoveKickUntilMs) < 0) ? gKickPwm : gCruisePwm;
+    float brakeDist = fminf(FINAL_BRAKE_DISTANCE_CM, fmaxf(2.0f, gSegDistCm * 0.5f));
+    float remCm = gSegDistCm - tr;
+    if (remCm < brakeDist) {
+      float ramp = constrain(remCm / brakeDist, 0.0f, 1.0f);
+      int16_t crawl = min((int)gCruisePwm, (int)FINAL_APPROACH_MIN_PWM);
+      basePwm = (int16_t)lroundf((float)crawl + ((float)gCruisePwm - (float)crawl) * ramp);
+    }
     int16_t lPwm = constrain(basePwm - corr, -DRIVE_MAX_PWM, DRIVE_MAX_PWM);
     int16_t rPwm = constrain(basePwm + corr, -DRIVE_MAX_PWM, DRIVE_MAX_PWM);
     setMotors(lPwm, rPwm);
@@ -1113,12 +1291,90 @@ void printStatus() {
   Serial.print(F("Pose    : (")); Serial.print(gPosX, 1); Serial.print(F(", ")); Serial.print(gPosY, 1);
   Serial.print(F(") cm | Yaw=")); Serial.print(gYawDeg, 1);
   Serial.print(F(" deg | PWM L=")); Serial.print(gLastLPwm); Serial.print(F(" R=")); Serial.println(gLastRPwm);
+  Serial.printf("Tuning  : spd=%.1f cm/s kick=%d cruise=%d scale=%.2f turn=%d-%d halt=%.1f trig=%.1f backup=%.1f\n", gStraightCmPerSec, gKickPwm, gCruisePwm, gTurnScale, gTurnMinPwm, gTurnMaxPwm, gStopObsCm, gBackupTriggerCm, gBackupTargetCm);
   printSensors();
   Serial.println(F("==============================="));
 }
 
+Preferences gPrefs;
+
+void loadSavedPreset() {
+  if (!gPrefs.begin("astar_cfg", true)) return;
+  if (gPrefs.getUChar("ver", 0) == 1) {
+    float spd  = gPrefs.getFloat("spd", STRAIGHT_CM_PER_SEC);
+    float halt = gPrefs.getFloat("halt", STOP_FRONT_OBS_CM);
+    float trig = gPrefs.getFloat("trig", BACKUP_TRIGGER_CM_DEFAULT);
+    float bdst = gPrefs.getFloat("bdst", BACKUP_DISTANCE_CM_DEFAULT);
+    int16_t k  = (int16_t)gPrefs.getShort("kick", KICK_PWM);
+    int16_t cr = (int16_t)gPrefs.getShort("crse", DRIVE_CRUISE_PWM);
+    float tsc  = gPrefs.getFloat("tsc", TURN_SCALE);
+    int16_t tn = (int16_t)gPrefs.getShort("tmin", TURN_MIN_PWM);
+    int16_t tx = (int16_t)gPrefs.getShort("tmax", TURN_MAX_PWM);
+    if (isfinite(spd) && spd >= 5.0f && spd <= 120.0f) gStraightCmPerSec = spd;
+    if (isfinite(halt) && halt >= 1.0f && halt <= 50.0f) gStopObsCm = halt;
+    if (isfinite(trig) && trig >= 1.0f && trig <= 30.0f) gBackupTriggerCm = trig;
+    if (isfinite(bdst) && bdst >= 2.0f && bdst <= 18.0f) gBackupTargetCm = bdst;
+    if (k >= 0 && k <= 255) gKickPwm = k;
+    if (cr >= 0 && cr <= 255) gCruisePwm = cr;
+    if (isfinite(tsc) && tsc >= 0.1f && tsc <= 1.5f) gTurnScale = tsc;
+    if (tn >= 0 && tn <= 255 && tx >= tn && tx <= 255) { gTurnMinPwm = tn; gTurnMaxPwm = tx; }
+    Serial.println(F("[NVS] Loaded saved preset from Flash"));
+  }
+  gPrefs.end();
+}
+
+bool savePresetToNvs() {
+  if (!gPrefs.begin("astar_cfg", false)) return false;
+  gPrefs.putUChar("ver", 1);
+  gPrefs.putFloat("spd", gStraightCmPerSec);
+  gPrefs.putFloat("halt", gStopObsCm);
+  gPrefs.putFloat("trig", gBackupTriggerCm);
+  gPrefs.putFloat("bdst", gBackupTargetCm);
+  gPrefs.putShort("kick", gKickPwm);
+  gPrefs.putShort("crse", gCruisePwm);
+  gPrefs.putFloat("tsc", gTurnScale);
+  gPrefs.putShort("tmin", gTurnMinPwm);
+  gPrefs.putShort("tmax", gTurnMaxPwm);
+  gPrefs.end();
+  return true;
+}
+
+void applyPreset(float spd, int16_t kick, int16_t cruise, float scale, int16_t tMin, int16_t tMax, float halt, float trig, float bdst, const char* label) {
+  if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP) {
+    Serial.println(F("[ERR] Berhentikan robot dulu sebelum mengganti preset."));
+    return;
+  }
+  gStraightCmPerSec = spd;
+  gKickPwm = kick;
+  gCruisePwm = cruise;
+  gTurnScale = scale;
+  gTurnMinPwm = tMin;
+  gTurnMaxPwm = tMax;
+  gStopObsCm = halt;
+  gBackupTriggerCm = trig;
+  gBackupTargetCm = bdst;
+  Serial.printf("[PRESET] %s aktif. Ketik V untuk simpan permanen ke Flash NVS.\n", label);
+}
+
 void printHelp() {
-  Serial.println(F("Commands: PLAN | ARM | GO | STOP | ESTOP | STATUS | RESET | CAL_IMU | SENSORS | MAP DEFAULT | MAP EMPTY | MAP BLOCKED | HELP"));
+  Serial.println(F(""));
+  Serial.println(F("=== A* OFFLINE FALLBACK COMMANDS (115200 baud) ==="));
+  Serial.println(F("  HELP / H / ? : Tampilkan daftar perintah ini"));
+  Serial.println(F("  F / PLAN     : Hitung rute 3D A* onboard di ESP32"));
+  Serial.println(F("  A / ARM      : Aktifkan sistem gerak (motor tetap diam)"));
+  Serial.println(F("  G / GO       : Mulai navigasi otonom hasil A*"));
+  Serial.println(F("  S / X / Spasi: STOP / E-STOP darurat"));
+  Serial.println(F("  D / DISARM   : Matikan motor"));
+  Serial.println(F("  C / RESET    : Hapus fault & reset navigasi"));
+  Serial.println(F("  I / CAL_IMU  : Kalibrasi ulang IMU (GY-521)"));
+  Serial.println(F("  E / RESET_ENC: Reset encoder L/R ke 0"));
+  Serial.println(F("  P / STATUS   : Status pose, ultrasonik, PWM, tuning"));
+  Serial.println(F("  V / SAVE     : Simpan preset aktif permanen ke NVS"));
+  Serial.println(F("  1            : Preset Optimal (23 cm/s, PWM 155/115, Halt 10)"));
+  Serial.println(F("  2            : Preset Lambat  (18 cm/s, PWM 145/100, Halt 12)"));
+  Serial.println(F("  3            : Preset Cepat   (30 cm/s, PWM 170/135, Halt 10)"));
+  Serial.println(F("  MAP DEFAULT | MAP EMPTY | MAP BLOCKED : Pilih peta uji"));
+  Serial.println(F("=================================================="));
 }
 
 void handleSerialCommand(char* raw) {
@@ -1130,16 +1386,16 @@ void handleSerialCommand(char* raw) {
     if (raw[i] >= 'a' && raw[i] <= 'z') raw[i] = (char)(raw[i] - 'a' + 'A');
   }
 
-  if (strcmp(raw, "ESTOP") == 0 || strcmp(raw, "E-STOP") == 0) {
+  if (strcmp(raw, "S") == 0 || strcmp(raw, "X") == 0 || strcmp(raw, "ESTOP") == 0 || strcmp(raw, "E-STOP") == 0) {
     safeStop(FAULT_ESTOP, "Operator ESTOP command");
     return;
   }
-  if (strcmp(raw, "STOP") == 0) {
+  if (strcmp(raw, "D") == 0 || strcmp(raw, "DISARM") == 0 || strcmp(raw, "STOP") == 0) {
     safeStop(FAULT_NONE);
     Serial.println(F("[OK] Stopped and disarmed."));
     return;
   }
-  if (strcmp(raw, "STATUS") == 0) {
+  if (strcmp(raw, "P") == 0 || strcmp(raw, "STATUS") == 0) {
     printStatus();
     return;
   }
@@ -1147,11 +1403,11 @@ void handleSerialCommand(char* raw) {
     printSensors();
     return;
   }
-  if (strcmp(raw, "HELP") == 0) {
+  if (strcmp(raw, "H") == 0 || strcmp(raw, "?") == 0 || strcmp(raw, "HELP") == 0) {
     printHelp();
     return;
   }
-  if (strcmp(raw, "RESET") == 0) {
+  if (strcmp(raw, "C") == 0 || strcmp(raw, "RESET") == 0) {
     safeStop(FAULT_NONE);
     gFault = FAULT_NONE;
     gFrontObsHits = 0;
@@ -1172,7 +1428,7 @@ void handleSerialCommand(char* raw) {
     Serial.println(F("[OK] Faults cleared, encoders & navigation state reset (DISARMED)."));
     return;
   }
-  if (strcmp(raw, "PLAN") == 0) {
+  if (strcmp(raw, "F") == 0 || strcmp(raw, "PLAN") == 0) {
     if (gState == NAV_MOVING || gState == NAV_TURNING) {
       Serial.println(F("[ERR] Stop robot before running PLAN."));
       return;
@@ -1185,7 +1441,7 @@ void handleSerialCommand(char* raw) {
     }
     return;
   }
-  if (strcmp(raw, "ARM") == 0) {
+  if (strcmp(raw, "A") == 0 || strcmp(raw, "ARM") == 0) {
     if (gFault != FAULT_NONE) {
       Serial.println(F("[ERR] Active fault present. Run RESET before ARM."));
       return;
@@ -1203,7 +1459,7 @@ void handleSerialCommand(char* raw) {
     Serial.println(F("[OK] Robot ARMED (idle). Send GO to start autonomous run."));
     return;
   }
-  if (strcmp(raw, "GO") == 0) {
+  if (strcmp(raw, "G") == 0 || strcmp(raw, "GO") == 0) {
     if (!gArmed || gFault != FAULT_NONE) {
       Serial.println(F("[ERR] Robot must be ARMED with FAULT=NONE before GO."));
       return;
@@ -1224,7 +1480,7 @@ void handleSerialCommand(char* raw) {
     beginWaypointSegment(gActiveWpIdx, millis());
     return;
   }
-  if (strcmp(raw, "CAL_IMU") == 0) {
+  if (strcmp(raw, "I") == 0 || strcmp(raw, "CAL_IMU") == 0) {
     if (gState == NAV_MOVING || gState == NAV_TURNING) {
       Serial.println(F("[ERR] Stop robot before calibrating IMU."));
       return;
@@ -1238,6 +1494,23 @@ void handleSerialCommand(char* raw) {
     }
     return;
   }
+  if (strcmp(raw, "E") == 0 || strcmp(raw, "RESET_ENC") == 0) {
+    resetEncodersAtomic();
+    Serial.println(F("[OK] Encoder L & R direset ke 0."));
+    return;
+  }
+  if (strcmp(raw, "V") == 0 || strcmp(raw, "SAVE") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP) {
+      Serial.println(F("[ERR] Berhentikan robot dulu sebelum menyimpan preset."));
+      return;
+    }
+    if (savePresetToNvs()) Serial.println(F("[OK] Preset disimpan permanen ke ESP32 Flash NVS."));
+    else Serial.println(F("[ERR] Gagal membuka NVS Flash."));
+    return;
+  }
+  if (strcmp(raw, "1") == 0) { applyPreset(23.0f, 155, 115, 0.60f, 115, 120, 10.0f, 5.0f, 2.0f, "Optimal"); return; }
+  if (strcmp(raw, "2") == 0) { applyPreset(18.0f, 145, 100, 0.55f, 105, 115, 12.0f, 6.0f, 2.5f, "Lambat"); return; }
+  if (strcmp(raw, "3") == 0) { applyPreset(30.0f, 170, 135, 0.65f, 120, 135, 10.0f, 5.0f, 2.0f, "Cepat"); return; }
   if (strcmp(raw, "MAP DEFAULT") == 0) {
     gMapPreset = MAP_DEFAULT; gPlanValid = false;
     Serial.println(F("[OK] Map set to DEFAULT guide maze. Run PLAN."));
@@ -1262,6 +1535,7 @@ void pollSerialCli() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\r') continue;
+    if (c == ' ' && gCliLen == 0) { safeStop(FAULT_ESTOP, "Spacebar E-STOP"); continue; }
     if (c == '\n') {
       gCliBuf[gCliLen] = '\0';
       handleSerialCommand(gCliBuf);
@@ -1278,6 +1552,7 @@ void pollSerialCli() {
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
+  loadSavedPreset();
 
   // Motor driver outputs (Arduino-ESP32 Core 3.x LEDC API) — strictly OFF on boot
   ledcAttach(PIN_ML_PWM, PWM_FREQ_HZ, 8); ledcWrite(PIN_ML_PWM, 0);
@@ -1323,7 +1598,7 @@ void loop() {
   updateNavigation(nowMs);
 
   // Periodic lightweight progress log only while actively moving/turning
-  if (gArmed && (gState == NAV_TURNING || gState == NAV_MOVING) && (nowMs - gLastProgressLogMs >= 500UL)) {
+  if (gArmed && (gState == NAV_TURNING || gState == NAV_MOVING || gState == NAV_BACKUP) && (nowMs - gLastProgressLogMs >= 500UL)) {
     gLastProgressLogMs = nowMs;
     Serial.print(F("[RUN] ")); Serial.print(navStateStr(gState));
     Serial.print(F(" WP=")); Serial.print(gActiveWpIdx);

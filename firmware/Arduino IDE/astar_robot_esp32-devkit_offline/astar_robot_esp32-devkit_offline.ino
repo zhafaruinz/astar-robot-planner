@@ -549,6 +549,8 @@ void printHelp() {
   Serial.println(F("  1            : Preset Optimal (23 cm/s, PWM 155/115, Halt 10)"));
   Serial.println(F("  2            : Preset Lambat  (18 cm/s, PWM 145/100, Halt 12)"));
   Serial.println(F("  3            : Preset Cepat   (30 cm/s, PWM 170/135, Halt 10)"));
+  Serial.println(F("  J            : Pilih tujuan Goal 1 (kiri atas)"));
+  Serial.println(F("  K            : Pilih tujuan Goal 2 (kanan atas)"));
   Serial.println(F("==============================================="));
 }
 
@@ -675,6 +677,24 @@ void handleSerialLine(const char* raw) {
     applyPreset(23.0f, 155, 115, 0.60f, 115, 120, 10.0f, 5.0f, 2.0f, "Optimal");
   } else if (strcmp(cmd, "2") == 0) {
     applyPreset(18.0f, 145, 100, 0.55f, 105, 115, 12.0f, 6.0f, 2.5f, "Lambat");
+  } else if (strcmp(cmd, "J") == 0 || strcmp(cmd, "G1") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP) {
+      Serial.println(F("[ERR] Berhentikan robot dulu sebelum mengganti goal."));
+      return;
+    }
+    const Waypoint2D g1[5] = { {75.0f, 15.0f}, {75.0f, 53.0f}, {105.0f, 53.0f}, {105.0f, 107.0f}, {17.0f, 107.0f} };
+    for (uint8_t i = 0; i < 5; i++) gWaypoints[i] = g1[i];
+    gNumWaypoints = 5; gWpIdx = 0; gStageIndex = 0;
+    Serial.println(F("[OK] Tujuan diatur ke Goal 1 (kiri atas, 17,107)."));
+  } else if (strcmp(cmd, "K") == 0 || strcmp(cmd, "G2") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP) {
+      Serial.println(F("[ERR] Berhentikan robot dulu sebelum mengganti goal."));
+      return;
+    }
+    const Waypoint2D g2[4] = { {75.0f, 15.0f}, {75.0f, 53.0f}, {105.0f, 53.0f}, {105.0f, 107.0f} };
+    for (uint8_t i = 0; i < 4; i++) gWaypoints[i] = g2[i];
+    gNumWaypoints = 4; gWpIdx = 0; gStageIndex = 0;
+    Serial.println(F("[OK] Tujuan diatur ke Goal 2 (kanan atas, 105,107)."));
   } else if (strcmp(cmd, "3") == 0) {
     applyPreset(30.0f, 170, 135, 0.65f, 120, 135, 10.0f, 5.0f, 2.0f, "Cepat");
   } else {

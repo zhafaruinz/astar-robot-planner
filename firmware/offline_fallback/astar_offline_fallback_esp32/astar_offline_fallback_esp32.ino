@@ -1373,6 +1373,8 @@ void printHelp() {
   Serial.println(F("  1            : Preset Optimal (23 cm/s, PWM 155/115, Halt 10)"));
   Serial.println(F("  2            : Preset Lambat  (18 cm/s, PWM 145/100, Halt 12)"));
   Serial.println(F("  3            : Preset Cepat   (30 cm/s, PWM 170/135, Halt 10)"));
+  Serial.println(F("  J / G1       : Pilih Goal 1 (kiri atas) lalu tekan F"));
+  Serial.println(F("  K / G2       : Pilih Goal 2 (kanan atas) lalu tekan F"));
   Serial.println(F("  MAP DEFAULT | MAP EMPTY | MAP BLOCKED : Pilih peta uji"));
   Serial.println(F("=================================================="));
 }
@@ -1511,6 +1513,24 @@ void handleSerialCommand(char* raw) {
   if (strcmp(raw, "1") == 0) { applyPreset(23.0f, 155, 115, 0.60f, 115, 120, 10.0f, 5.0f, 2.0f, "Optimal"); return; }
   if (strcmp(raw, "2") == 0) { applyPreset(18.0f, 145, 100, 0.55f, 105, 115, 12.0f, 6.0f, 2.5f, "Lambat"); return; }
   if (strcmp(raw, "3") == 0) { applyPreset(30.0f, 170, 135, 0.65f, 120, 135, 10.0f, 5.0f, 2.0f, "Cepat"); return; }
+  if (strcmp(raw, "J") == 0 || strcmp(raw, "G1") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP) {
+      Serial.println(F("[ERR] Berhentikan robot dulu sebelum mengganti goal."));
+      return;
+    }
+    gGoalXCm = 16.0f; gGoalYCm = 106.0f; gPlanValid = false;
+    Serial.println(F("[OK] Tujuan diset ke Goal 1 (16, 106). Tekan F untuk hitung A*."));
+    return;
+  }
+  if (strcmp(raw, "K") == 0 || strcmp(raw, "G2") == 0) {
+    if (gState == NAV_MOVING || gState == NAV_TURNING || gState == NAV_BACKUP) {
+      Serial.println(F("[ERR] Berhentikan robot dulu sebelum mengganti goal."));
+      return;
+    }
+    gGoalXCm = 106.0f; gGoalYCm = 106.0f; gPlanValid = false;
+    Serial.println(F("[OK] Tujuan diset ke Goal 2 (106, 106). Tekan F untuk hitung A*."));
+    return;
+  }
   if (strcmp(raw, "MAP DEFAULT") == 0) {
     gMapPreset = MAP_DEFAULT; gPlanValid = false;
     Serial.println(F("[OK] Map set to DEFAULT guide maze. Run PLAN."));
